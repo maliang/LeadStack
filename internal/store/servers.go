@@ -247,6 +247,9 @@ func (s *Store) DeleteServer(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM metrics_rollup WHERE server_id = ?`, id); err != nil {
 			return fmt.Errorf("清理服务器 %s 的汇总指标: %w", id, err)
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM metrics_latest WHERE server_id = ?`, id); err != nil {
+			return fmt.Errorf("清理服务器 %s 的最新指标: %w", id, err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM server_host_info WHERE server_id = ?`, id); err != nil {
 			return fmt.Errorf("清理服务器 %s 的主机信息: %w", id, err)
 		}
@@ -398,15 +401,9 @@ func (s *Store) LatestMetrics(ctx context.Context, serverIDs []string) (map[stri
 		args = append(args, id)
 	}
 
-	query := `SELECT m.server_id, m.metric, m.value
-	            FROM metrics_samples m
-	            JOIN (SELECT server_id, metric, MAX(ts) AS max_ts
-	                    FROM metrics_samples
-	                   WHERE server_id IN (` + placeholders + `)
-	                   GROUP BY server_id, metric) latest
-	              ON latest.server_id = m.server_id
-	             AND latest.metric = m.metric
-	             AND latest.max_ts = m.ts`
+	query := `SELECT server_id, metric, value
+	            FROM metrics_latest
+	           WHERE server_id IN (` + placeholders + `)`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("查询最新指标: %w", err)

@@ -33,6 +33,19 @@ func (s *Store) InsertSamples(ctx context.Context, serverID string, samples []Me
 				slog.Warn("关闭指标写入语句失败", "err", cerr)
 			}
 		}()
+		// 列表/状态轮询只读这张小表；同一写事务内维护，避免每次请求扫描历史样本。
+		latestStmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO metrics_latest (server_id, metric, ts, value) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(server_id, metric) DO UPDATE SET ts = excluded.ts, value = excluded.value
+			 WHERE excluded.ts >= metrics_latest.ts`)
+		if err != nil {
+			return fmt.Errorf("准备最新指标写入语句: %w", err)
+		}
+		defer func() {
+			if cerr := latestStmt.Close(); cerr != nil {
+				slog.Warn("关闭最新指标写入语句失败", "err", cerr)
+			}
+		}()
 
 		for _, smp := range samples {
 			if smp.Metric == "" || smp.TS <= 0 {
@@ -50,6 +63,11 @@ func (s *Store) InsertSamples(ctx context.Context, serverID string, samples []Me
 				return fmt.Errorf("读取指标写入影响行数: %w", err)
 			}
 			written += int(n)
+			if n > 0 {
+				if _, err := latestStmt.ExecContext(ctx, serverID, smp.Metric, smp.TS, smp.Value); err != nil {
+					return fmt.Errorf("写入最新指标 %s@%d: %w", smp.Metric, smp.TS, err)
+				}
+			}
 		}
 		return nil
 	})
@@ -126,6 +144,9 @@ func (s *Store) DeleteMetricsBefore(ctx context.Context, before int64) (int64, e
 	res, err := s.db.ExecContext(ctx, `DELETE FROM metrics_samples WHERE ts < ?`, before)
 	if err != nil {
 		return 0, fmt.Errorf("清理历史指标: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM metrics_latest WHERE ts < ?`, before); err != nil {
+		return 0, fmt.Errorf("清理最新指标: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

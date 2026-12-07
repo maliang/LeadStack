@@ -21,9 +21,10 @@ type ServerGroup struct {
 // ListServerGroups 返回全部分组（含成员数）。
 func (s *Store) ListServerGroups(ctx context.Context) ([]ServerGroup, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at,
-		        (SELECT COUNT(*) FROM server_group_members m WHERE m.group_id = g.id) AS members
+		`SELECT g.id, g.name, g.description, g.created_at, g.updated_at, COUNT(m.server_id) AS members
 		   FROM server_groups g
+		   LEFT JOIN server_group_members m ON m.group_id = g.id
+		  GROUP BY g.id
 		  ORDER BY g.name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("查询分组列表: %w", err)
