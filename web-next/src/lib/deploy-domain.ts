@@ -173,7 +173,7 @@ export function appPayloadFromForm(values: AppFormValues): CreateAppPayload {
       ...base,
       provider: 'baota',
       site_name: values.siteName.trim() || undefined,
-      site_port: values.sitePort.trim() ? Number(values.sitePort) : undefined,
+      site_port: String(values.sitePort ?? '').trim() ? Number(values.sitePort) : undefined,
       site_type: values.siteType,
       deploy_mode: 'release',
       root: values.root.trim() || undefined,
@@ -194,8 +194,8 @@ export function appPayloadFromForm(values: AppFormValues): CreateAppPayload {
  * 健康检查端口：空 → null（不设端口）；0 → 0（后端语义是「清除端口」）；
  * 非数字或越界 → 交给后端 400，这里不静默改值。
  */
-export function parseHealthcheckPort(raw: string): number | null {
-  const text = raw.trim()
+export function parseHealthcheckPort(raw: string | number | null | undefined): number | null {
+  const text = String(raw ?? '').trim()
   if (text === '') return null
   const value = Number(text)
   if (!Number.isInteger(value)) return null
