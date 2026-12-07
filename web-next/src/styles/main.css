@@ -9903,3 +9903,12 @@ body.ls-scroll-locked {
 .ls-script-upload__input {
   display: none;
 }
+
+/* 应用列表操作列：立即发布 / 编辑 / 删除保持同一排。 */
+.ls-deploy__actions-col--apps {
+  min-width: 17rem;
+}
+
+.ls-deploy__actions-col--apps .ls-deploy__row-actions {
+  flex-wrap: nowrap;
+}

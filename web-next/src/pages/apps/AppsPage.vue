@@ -168,7 +168,7 @@ const deleteDetails = computed(() => {
             <th scope="col">{{ t('apps.col.target') }}</th>
             <th scope="col">{{ t('apps.col.lastRelease') }}</th>
             <th scope="col" class="ls-deploy__num">{{ t('apps.col.servers') }}</th>
-            <th scope="col" class="ls-deploy__actions-col">{{ t('common.actions') }}</th>
+            <th scope="col" class="ls-deploy__actions-col ls-deploy__actions-col--apps">{{ t('common.actions') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -195,7 +195,7 @@ const deleteDetails = computed(() => {
               </span>
             </td>
             <td class="ls-deploy__num">{{ app.server_count ?? 0 }}</td>
-            <td class="ls-deploy__actions-col">
+            <td class="ls-deploy__actions-col ls-deploy__actions-col--apps">
               <div v-if="canWrite" class="ls-deploy__row-actions">
                 <RouterLink
                   class="ls-btn ls-btn--small ls-btn--primary"
