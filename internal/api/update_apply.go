@@ -334,12 +334,19 @@ func (a *API) prepareUpgradeBackup(ctx context.Context, job *upgradeJob) (*Backu
 	if a.backups == nil {
 		return nil, errors.New("备份模块未启用，无法在升级前备份")
 	}
-	backupInfo, err := a.backups.Create(ctx, true)
+	// 升级只需要回退数据库/主密钥/known_hosts；制品目录可能非常大，且升级不会修改它。
+	// 把制品一起打包会让“正在备份当前版本”阶段卡住数分钟甚至触发停滞看门狗。
+	started := time.Now()
+	a.logger.Info("升级前备份开始（不含制品目录）", "job_id", job.JobID)
+	backupCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	backupInfo, err := a.backups.Create(backupCtx, false)
 	if err != nil {
 		return nil, fmt.Errorf("升级前备份失败（已中止升级）：%w", err)
 	}
 	a.upgrader.setBackupFile(job, backupInfo.Name)
-	a.logger.Info("升级前备份完成", "backup", backupInfo.Name, "size_bytes", backupInfo.SizeBytes)
+	a.logger.Info("升级前备份完成", "backup", backupInfo.Name, "size_bytes", backupInfo.SizeBytes,
+		"duration_ms", time.Since(started).Milliseconds())
 	return backupInfo, nil
 }
 
