@@ -71,12 +71,12 @@ func snapshotDatabase(ctx context.Context, dbPath, destPath string) (int, error)
 	if _, err := os.Stat(dbPath); err != nil {
 		return 0, fmt.Errorf("backup: 读取数据库 %s 失败（数据库不存在或不可读）: %w", dbPath, err)
 	}
-	if err := snapshotViaOnlineBackup(ctx, dbPath, destPath); err != nil {
-		if !errors.Is(err, errOnlineBackupUnsupported) {
-			return 0, err
-		}
-		if fallbackErr := snapshotViaVacuumInto(ctx, dbPath, destPath); fallbackErr != nil {
-			return 0, fallbackErr
+	// VACUUM INTO 在源库持续写入时不会像 Online Backup API 那样因为源库变化而
+	// 从头重启；升级期间 agent 仍在持续写指标，Online Backup 可能永远无法收敛。
+	// 先走 VACUUM INTO，失败（例如暂时拿不到写锁）再回退 Online Backup。
+	if err := snapshotViaVacuumInto(ctx, dbPath, destPath); err != nil {
+		if fallbackErr := snapshotViaOnlineBackup(ctx, dbPath, destPath); fallbackErr != nil {
+			return 0, fmt.Errorf("备份数据库快照失败（VACUUM: %v；online backup: %v）", err, fallbackErr)
 		}
 	}
 	if _, err := os.Stat(destPath); err != nil {

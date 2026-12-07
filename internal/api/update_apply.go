@@ -338,7 +338,7 @@ func (a *API) prepareUpgradeBackup(ctx context.Context, job *upgradeJob) (*Backu
 	// 把制品一起打包会让“正在备份当前版本”阶段卡住数分钟甚至触发停滞看门狗。
 	started := time.Now()
 	a.logger.Info("升级前备份开始（不含制品目录）", "job_id", job.JobID)
-	backupCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	backupCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	backupInfo, err := a.backups.Create(backupCtx, false)
 	if err != nil {
