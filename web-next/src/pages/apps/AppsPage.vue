@@ -3,11 +3,12 @@ import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import AppFormDialog from '@/components/deploy/AppFormDialog.vue'
+import QuickReleaseDialog from '@/components/deploy/QuickReleaseDialog.vue'
 import ConfirmDialog from '@/components/deploy/ConfirmDialog.vue'
 import { useApps } from '@/composables/useApps'
 import { useCan } from '@/composables/useCan'
 import { useI18n } from '@/i18n'
-import type { AppItem, CreateAppPayload } from '@/lib/api'
+import type { AppItem, CreateAppPayload, Release } from '@/lib/api'
 import { appScenario, appScenarioLabelKey, filterApps, releaseStatusLabelKey, releaseStatusTone } from '@/lib/deploy-domain'
 import { formatRelativeTime } from '@/lib/format'
 
@@ -39,12 +40,23 @@ const dialog = ref<'create' | 'edit' | null>(null)
 const editing = ref<AppItem | null>(null)
 const deleting = ref<AppItem | null>(null)
 const notice = ref('')
+const quickReleaseOpen = ref(false)
+const quickReleaseAppId = ref('')
 
 
 function openCreate(): void {
   clearWriteError()
   editing.value = null
   dialog.value = 'create'
+}
+
+function openQuickRelease(app: AppItem): void {
+  quickReleaseAppId.value = app.id
+  quickReleaseOpen.value = true
+}
+
+function onQuickReleaseCreated(release: Release): void {
+  notice.value = t('apps.releaseStarted', { version: release.version })
 }
 
 function openEdit(app: AppItem): void {
@@ -197,12 +209,13 @@ const deleteDetails = computed(() => {
             <td class="ls-deploy__num">{{ app.server_count ?? 0 }}</td>
             <td class="ls-deploy__actions-col ls-deploy__actions-col--apps">
               <div v-if="canWrite" class="ls-deploy__row-actions">
-                <RouterLink
+                <button
+                  type="button"
                   class="ls-btn ls-btn--small ls-btn--primary"
-                  :to="{ name: 'releases', query: { app: app.id } }"
+                  @click="openQuickRelease(app)"
                 >
                   {{ t('apps.deployNow') }}
-                </RouterLink>
+                </button>
                 <button
                   type="button"
                   class="ls-btn ls-btn--small"
@@ -234,6 +247,13 @@ const deleteDetails = computed(() => {
       :error="writeError"
       @submit="submitApp"
       @close="dialog = null"
+    />
+    <QuickReleaseDialog
+      :open="quickReleaseOpen"
+      :apps="apps"
+      :initial-app-id="quickReleaseAppId"
+      @created="onQuickReleaseCreated"
+      @close="quickReleaseOpen = false"
     />
     <ConfirmDialog
       :open="deleting !== null"

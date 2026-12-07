@@ -414,6 +414,10 @@ const deploy: Record<string, string> = {
   'apps.presets': 'Presets',
   'apps.form.next': 'Next',
   'apps.form.back': 'Back',
+  'apps.releaseForm.createFailed': 'Failed to create release',
+  'apps.releaseStarted': 'Release v{version} created; track it in Release history.',
+  'apps.releaseForm.advanced': 'Advanced release strategy',
+  'apps.releaseForm.hideAdvanced': 'Hide advanced strategy'
 }
 
 export default deploy

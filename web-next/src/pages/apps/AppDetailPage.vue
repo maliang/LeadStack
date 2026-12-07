@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import AppFormDialog from '@/components/deploy/AppFormDialog.vue'
+import QuickReleaseDialog from '@/components/deploy/QuickReleaseDialog.vue'
 import RollbackDialog from '@/components/deploy/RollbackDialog.vue'
 import { useCan } from '@/composables/useCan'
 import { useI18n } from '@/i18n'
@@ -40,6 +41,7 @@ const refreshing = ref(false)
 const notFound = ref(false)
 
 const editing = ref(false)
+const quickReleaseOpen = ref(false)
 const rollbackOpen = ref(false)
 const actionBusy = ref(false)
 const actionError = ref<string | null>(null)
@@ -96,6 +98,17 @@ async function submitEdit(payload: CreateAppPayload): Promise<void> {
   }
 }
 
+function openQuickRelease(): void {
+  if (!app.value) return
+  quickReleaseOpen.value = true
+}
+
+async function onQuickReleaseCreated(release: Release): Promise<void> {
+  notice.value = t('apps.releaseStarted', { version: release.version })
+  quickReleaseOpen.value = false
+  await load(true)
+}
+
 async function submitRollback(targetReleaseId: string): Promise<void> {
   const release = latest.value
   if (!release) return
@@ -138,14 +151,15 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
         <button v-if="canWrite && app" type="button" class="ls-btn" @click="editing = true">
           {{ t('common.edit') }}
         </button>
-        <RouterLink
-          v-if="canWrite"
+        <button
+          v-if="canWrite && app"
+          type="button"
           class="ls-btn ls-btn--primary"
-          :to="{ path: '/releases', query: { app: appId } }"
+          @click="openQuickRelease"
         >
           <AppIcon name="play" size="1rem" />
           {{ t('appDetail.releaseNew') }}
-        </RouterLink>
+        </button>
       </div>
     </header>
 
@@ -298,6 +312,13 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
       :error="actionError"
       @submit="submitEdit"
       @close="editing = false"
+    />
+    <QuickReleaseDialog
+      :open="quickReleaseOpen"
+      :apps="app ? [app] : []"
+      :initial-app-id="appId"
+      @created="onQuickReleaseCreated"
+      @close="quickReleaseOpen = false"
     />
     <RollbackDialog
       :open="rollbackOpen"

@@ -414,6 +414,10 @@ const deploy: Record<string, string> = {
   'apps.presets': '部署预设',
   'apps.form.next': '下一步',
   'apps.form.back': '上一步',
+  'apps.releaseForm.createFailed': '创建发布失败',
+  'apps.releaseStarted': '已创建发布 v{version}，可在发布记录查看进度。',
+  'apps.releaseForm.advanced': '高级发布策略',
+  'apps.releaseForm.hideAdvanced': '收起高级策略'
 }
 
 export default deploy

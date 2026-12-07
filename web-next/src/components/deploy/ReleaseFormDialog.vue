@@ -53,6 +53,7 @@ const artifactInput = ref<HTMLInputElement | null>(null)
 const artifactUploading = ref(false)
 const artifactError = ref<string | null>(null)
 const artifactName = ref('')
+const advancedOpen = ref(false)
 
 function autoVersion(): string {
   const now = new Date()
@@ -73,6 +74,7 @@ watch(
     artifactError.value = null
     artifactName.value = ''
     artifactUploading.value = false
+    advancedOpen.value = false
     if (artifactInput.value) artifactInput.value.value = ''
   },
   { immediate: true },
@@ -227,7 +229,16 @@ function submit(): void {
         <span v-if="errors.serverIds" class="ls-field__error" role="alert">{{ t(errors.serverIds) }}</span>
       </fieldset>
 
-      <fieldset class="ls-form__group">
+      <button
+        id="release-form-advanced"
+        class="ls-btn ls-btn--small ls-release-form__advanced"
+        type="button"
+        :aria-expanded="advancedOpen"
+        @click="advancedOpen = !advancedOpen"
+      >
+        {{ advancedOpen ? t('apps.releaseForm.hideAdvanced') : t('apps.releaseForm.advanced') }}
+      </button>
+      <fieldset v-if="advancedOpen" class="ls-form__group">
         <legend class="ls-field__label">{{ t('release.strategy') }}</legend>
         <label class="ls-modal__choice">
           <input v-model="form.strategy" type="radio" value="all" name="release-strategy" />
