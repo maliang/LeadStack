@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -21,8 +23,12 @@ import (
 
 // 部署模块的字段约束。
 const (
-	maxAppNameRunes      = 128
-	maxAppSlugLen        = 40
+	maxAppNameRunes = 128
+	maxAppSlugLen   = 40
+	// maxAppServerTagCount / maxAppServerTagRunes 限定应用绑定标签的规模（IDE-13）。
+	// 只做基本卫生：上限、去空白、去重、拒绝控制字符；大小写归一化留到 v1.1。
+	maxAppServerTagCount = 20
+	maxAppServerTagRunes = 40
 	maxVersionLen        = 64
 	maxTemplateNameRunes = 128
 	maxTemplateContent   = 256 << 10
@@ -96,6 +102,9 @@ type appPayload struct {
 	DeployTemplateContent *string `json:"deploy_template_content"`
 
 	ReleaseCount int `json:"release_count"`
+	// ServerTags 是应用绑定的发布目标服务器标签（**始终出现**，空数组表示不限制）。
+	// 不用 omitempty：前端必须能区分「空数组 = 未绑定」与「字段缺失」。
+	ServerTags []string `json:"server_tags"`
 	// EnvKeys 是 env_json 的键名（字母序，最多 maxAppEnvKeys 个；**始终出现**）。
 	EnvKeys []string `json:"env_keys"`
 	// EnvKeysTruncated 仅在键名超过 maxAppEnvKeys 个时出现。
@@ -161,6 +170,7 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 		DeployTemplateKind:    app.DeployTemplateKind,
 		DeployTemplateContent: app.DeployTemplateContent,
 		ReleaseCount:          releaseCount,
+		ServerTags:            appServerTagsOrEmpty(app.ServerTags),
 		EnvKeys:               keys,
 		EnvKeysTruncated:      truncated,
 	}
@@ -178,6 +188,136 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 // newAppPayload 按调用者可见性构造应用表示（四个应用端点共用）。
 func (a *API) newAppPayload(r *http.Request, app store.App, releaseCount int) appPayload {
 	return visibleApp(app, a.appSensitiveVisible(r), releaseCount)
+}
+
+// appServerTagsOrEmpty 保证对外输出是空切片而不是 nil（JSON 里恒为 []）。
+func appServerTagsOrEmpty(tags []string) []string {
+	if tags == nil {
+		return []string{}
+	}
+	return tags
+}
+
+// normalizeAppServerTags 校验并归一化应用绑定的服务器标签：去首尾空白、去空项、去重，
+// 并限制数量与单标签长度、拒绝控制字符。
+// 本期只做基本卫生，**不做大小写归一化**（归一化属 v1.1）；也**不校验标签是否已存在**
+// 于 servers.tags（存在性校验加强同样留到 v1.1，否则会阻断「先绑标签、再加服务器」的用法）。
+func normalizeAppServerTags(in []string) ([]string, error) {
+	if len(in) > maxAppServerTagCount {
+		return nil, fmt.Errorf("server_tags 最多 %d 个", maxAppServerTagCount)
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, tag := range in {
+		t := strings.TrimSpace(tag)
+		if t == "" {
+			continue
+		}
+		if utf8.RuneCountInString(t) > maxAppServerTagRunes {
+			return nil, fmt.Errorf("标签 %q 长度超过 %d 个字符", t, maxAppServerTagRunes)
+		}
+		if strings.ContainsFunc(t, unicode.IsControl) {
+			return nil, fmt.Errorf("标签 %q 不能包含控制字符", t)
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// serverHasAnyAppTag 判断服务器标签是否命中应用绑定标签（OR 语义，与 GET /servers?tag= 口径一致）。
+func serverHasAnyAppTag(serverTagsJSON string, appTags []string) bool {
+	serverTags := parseTags(serverTagsJSON)
+	for _, want := range appTags {
+		for _, got := range serverTags {
+			if got == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unmatchedAppTagTargets 是**创建/重试/回滚共用的唯一判定**：
+// 应用未绑定标签（空数组）时直接返回空——存量应用行为完全不变；
+// 绑定了标签时，每个目标服务器必须持其中任一标签，返回不匹配的服务器（保持入参顺序）。
+func unmatchedAppTagTargets(app *store.App, targets []store.Server) []store.Server {
+	if app == nil || len(app.ServerTags) == 0 {
+		return nil
+	}
+	out := make([]store.Server, 0, len(targets))
+	for _, srv := range targets {
+		if !serverHasAnyAppTag(srv.TagsJSON, app.ServerTags) {
+			out = append(out, srv)
+		}
+	}
+	return out
+}
+
+// writeAppTagTargetMismatch 输出越界目标的 400 报文：点名哪几台服务器不匹配。
+func writeAppTagTargetMismatch(w http.ResponseWriter, app *store.App, mismatched []store.Server) {
+	names := make([]string, 0, len(mismatched))
+	for _, srv := range mismatched {
+		names = append(names, fmt.Sprintf("%s(%s)", srv.Name, srv.ID))
+	}
+	writeError(w, http.StatusBadRequest, codeInvalidArgument,
+		fmt.Sprintf("目标服务器不在应用绑定标签 [%s] 范围内，以下服务器未持有任一标签: %s",
+			strings.Join(app.ServerTags, ", "), strings.Join(names, "、")))
+}
+
+// loadTargetServers 按 ID 读取目标服务器；任一不存在直接返回存储错误（404）。
+func (a *API) loadTargetServers(ctx context.Context, ids []string) ([]store.Server, error) {
+	out := make([]store.Server, 0, len(ids))
+	for _, id := range ids {
+		srv, err := a.st.GetServer(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *srv)
+	}
+	return out, nil
+}
+
+// enforceAppTagTargets 让重试/回滚复用与创建同一个判定（IDE-13）。
+//
+// 只在调用方**显式指定**目标服务器时生效：不指定时目标集来自发布单本身，
+// 它在创建时已经校验过，重跑/回滚不应因为事后改标签而被拦住（运维可恢复性）。
+// 应用已被删除的孤儿发布不做拦截。返回 false 表示已写出错误响应。
+func (a *API) enforceAppTagTargets(w http.ResponseWriter, r *http.Request, appID string, serverIDs []string, explicit bool) bool {
+	if !explicit || len(serverIDs) == 0 {
+		return true
+	}
+	app, err := a.st.GetApp(r.Context(), appID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return true
+		}
+		a.writeStoreError(w, r, err)
+		return false
+	}
+	return a.checkAppTagTargets(w, r, app, serverIDs)
+}
+
+// checkAppTagTargets 是创建/重试/回滚共用的入口：读服务器 → 统一判定 → 写 400。
+// 返回 false 表示已写出错误响应，调用方应直接 return。
+// 服务器不存在时走存储错误映射（保持原有 404 语义）；孤儿发布（应用已删除）不做拦截。
+func (a *API) checkAppTagTargets(w http.ResponseWriter, r *http.Request, app *store.App, serverIDs []string) bool {
+	if app == nil || len(app.ServerTags) == 0 {
+		return true
+	}
+	targets, err := a.loadTargetServers(r.Context(), serverIDs)
+	if err != nil {
+		a.writeStoreError(w, r, err)
+		return false
+	}
+	if mismatched := unmatchedAppTagTargets(app, targets); len(mismatched) > 0 {
+		writeAppTagTargetMismatch(w, app, mismatched)
+		return false
+	}
+	return true
 }
 
 // validateAppRecipe 校验应用内联部署方案；空值表示继续使用发布时选择的模板。
@@ -328,6 +468,8 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		DeployScript          string `json:"deploy_script"`
 		DeployTemplateKind    string `json:"deploy_template_kind"`
 		DeployTemplateContent string `json:"deploy_template_content"`
+		// ServerTags 是绑定的发布目标服务器标签；不传/空数组 = 不限制（全量发布）。
+		ServerTags *[]string `json:"server_tags"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, "请求体格式错误: "+err.Error())
@@ -387,6 +529,16 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	app.DeployScript = strPtrOrNil(req.DeployScript)
 	app.DeployTemplateKind = strPtrOrNil(req.DeployTemplateKind)
 	app.DeployTemplateContent = strPtrOrNil(req.DeployTemplateContent)
+	tags := []string{}
+	if req.ServerTags != nil {
+		normalized, terr := normalizeAppServerTags(*req.ServerTags)
+		if terr != nil {
+			writeError(w, http.StatusBadRequest, codeInvalidArgument, terr.Error())
+			return
+		}
+		tags = normalized
+	}
+	app.ServerTags = tags
 	if err := validateAppRecipe(app); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, err.Error())
 		return
@@ -459,6 +611,8 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		DeployScript          *string     `json:"deploy_script"`
 		DeployTemplateKind    *string     `json:"deploy_template_kind"`
 		DeployTemplateContent *string     `json:"deploy_template_content"`
+		// ServerTags 三态：缺键 = 不改；[] = 清空绑定；非空 = 整体覆盖（PATCH 语义）。
+		ServerTags *[]string `json:"server_tags"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, "请求体格式错误: "+err.Error())
@@ -468,9 +622,10 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		req.SiteName == nil && req.SitePort == nil && req.SiteType == nil && !req.HealthcheckPath.Set &&
 		req.DeployMode == nil && req.TargetDir == nil && req.RestartCmd == nil && req.InitScript == nil &&
 		req.EnvJSON == nil && req.KeepPaths == nil && !req.HealthcheckPort.Set && req.RollbackScript == nil &&
-		req.DeployScript == nil && req.DeployTemplateKind == nil && req.DeployTemplateContent == nil {
+		req.DeployScript == nil && req.DeployTemplateKind == nil && req.DeployTemplateContent == nil &&
+		req.ServerTags == nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument,
-			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path 之一")
+			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path/server_tags 之一")
 		return
 	}
 	if req.Name != nil {
@@ -488,6 +643,14 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Root = &root
+	}
+	if req.ServerTags != nil {
+		normalized, terr := normalizeAppServerTags(*req.ServerTags)
+		if terr != nil {
+			writeError(w, http.StatusBadRequest, codeInvalidArgument, terr.Error())
+			return
+		}
+		req.ServerTags = &normalized
 	}
 	// provider 与站点配置单独更新（PATCH 语义，nil 表示不改；healthcheck_path 三态）。
 	if req.Provider != nil || req.SiteName != nil || req.SitePort != nil || req.SiteType != nil || req.HealthcheckPath.Set {
@@ -545,7 +708,7 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	updated, err := a.st.UpdateApp(r.Context(), app.ID, req.Name, req.Root, req.Description)
+	updated, err := a.st.UpdateApp(r.Context(), app.ID, req.Name, req.Root, req.Description, req.ServerTags)
 	if err != nil {
 		a.writeStoreError(w, r, err)
 		return
@@ -1164,11 +1327,16 @@ func (a *API) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, serverID := range serverIDs {
-		if _, err := a.st.GetServer(ctx, serverID); err != nil {
-			a.writeStoreError(w, r, err)
-			return
-		}
+	// 目标服务器必须存在（原有语义），并在这里一次性做应用绑定标签的服务端校验（IDE-13）：
+	// 应用未绑定标签时 unmatchedAppTagTargets 恒返回空，存量行为零变更。
+	targets, terr := a.loadTargetServers(ctx, serverIDs)
+	if terr != nil {
+		a.writeStoreError(w, r, terr)
+		return
+	}
+	if mismatched := unmatchedAppTagTargets(app, targets); len(mismatched) > 0 {
+		writeAppTagTargetMismatch(w, app, mismatched)
+		return
 	}
 
 	createdBy := ""
@@ -1334,6 +1502,7 @@ func (a *API) handleRetryRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serverIDs := normalizeIDList(req.ServerIDs)
+	explicitTargets := len(serverIDs) > 0
 	if !a.scopeIsAll(r) {
 		if len(serverIDs) > 0 {
 			if !a.requireServersInScope(w, r, serverIDs) {
@@ -1347,6 +1516,9 @@ func (a *API) handleRetryRelease(w http.ResponseWriter, r *http.Request) {
 			}
 			serverIDs = ids
 		}
+	}
+	if !a.enforceAppTagTargets(w, r, release.AppID, serverIDs, explicitTargets) {
+		return
 	}
 	n, err := a.deploy.Retry(release.ID, serverIDs)
 	if err != nil {
@@ -1381,6 +1553,7 @@ func (a *API) handleRollbackRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rollbackIDs := normalizeIDList(req.ServerIDs)
+	explicitTargets := len(rollbackIDs) > 0
 	if !a.scopeIsAll(r) {
 		if len(rollbackIDs) > 0 {
 			if !a.requireServersInScope(w, r, rollbackIDs) {
@@ -1394,6 +1567,9 @@ func (a *API) handleRollbackRelease(w http.ResponseWriter, r *http.Request) {
 			}
 			rollbackIDs = ids
 		}
+	}
+	if !a.enforceAppTagTargets(w, r, release.AppID, rollbackIDs, explicitTargets) {
+		return
 	}
 	if target := strings.TrimSpace(req.TargetReleaseID); target != "" {
 		roller, ok := a.deploy.(rollbackToRunner)
