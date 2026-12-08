@@ -547,14 +547,31 @@ func (o *deployOrchestrator) buildPlanFor(ctx context.Context, templateContent, 
 		if strings.TrimSpace(templateContent) == "" {
 			return deploy.Plan{}, errors.New("脚本模式需要模板内容作为更新脚本（选 binary 模板并填写脚本）")
 		}
+		vars := map[string]string{
+			deploy.VarAppSlug:        app.Slug,
+			deploy.VarVersion:        release.Version,
+			deploy.VarReleaseID:      release.ID,
+			deploy.VarRoot:           workDir,
+			deploy.VarReleaseDir:     path.Join(workDir, ".leadstack", "releases", release.ID),
+			deploy.VarPrevReleaseID:  prevReleaseID,
+			deploy.VarArtifactSHA256: "",
+		}
+		script, err := deploy.Render(templateContent, vars)
+		if err != nil {
+			return deploy.Plan{}, fmt.Errorf("渲染脚本模板失败: %w", err)
+		}
+		rollback, err := deploy.Render(derefStr(app.RollbackScript), vars)
+		if err != nil {
+			return deploy.Plan{}, fmt.Errorf("渲染回滚脚本失败: %w", err)
+		}
 		logf("system", "脚本模式：工作目录 "+workDir+"（执行模板脚本，无制品）\n")
 		return deploy.BuildScript(deploy.ScriptParams{
 			AppSlug:       app.Slug,
 			ReleaseID:     release.ID,
 			Version:       release.Version,
 			WorkDir:       workDir,
-			Script:        templateContent,
-			Rollback:      derefStr(app.RollbackScript),
+			Script:        script,
+			Rollback:      rollback,
 			PrevReleaseID: prevReleaseID,
 			Now:           store.NowMS(),
 		})
