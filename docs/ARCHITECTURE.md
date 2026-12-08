@@ -1645,7 +1645,7 @@ GET  /system/update/status                        -> 进度与结果
   3. 重启服务（`systemctl restart` / launchd kickstart；无服务管理器时直接 exec 旧二进制）；
   4. 写 `upgrade-history`（失败记录：原因、回退时间、恢复的备份文件）。
 
-**新进程自检**（启动时，在监听成功后 ≤10s 内）：`PRAGMA integrity_check` 通过、schema 版本等于本二进制支持版本、数据目录可写 → 删除 `state.json`。任一失败则不删标记，进程退出让 watchdog 回退。
+**新进程自检**（HTTP 监听启动后执行，最长 90s）：`PRAGMA quick_check` 通过、schema 版本等于本二进制支持版本、数据目录可写 → 删除 `state.json`。任一失败则不删标记，进程退出让 watchdog 回退。使用 quick_check 避免超大数据库的全量 integrity_check 超出 watchdog 窗口；监听先启动，因此自检期间状态接口仍可访问。
 
 **安全约束**
 - 不允许跨大版本跳跃（目标 `major` 必须相同，或用户在请求里显式 `allow_major=true`）；

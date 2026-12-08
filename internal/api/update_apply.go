@@ -915,9 +915,12 @@ func RunUpgradeSelfCheck(ctx context.Context, dbPath, dataDir string, supportedS
 		checkCtx, cancel := context.WithTimeout(ctx, upgradeSelfCheckTimeout)
 		defer cancel()
 
-		// 1) PRAGMA integrity_check
+		// 1) PRAGMA quick_check
+		// 升级自检在启动路径上，不能对超大数据库做全量 integrity_check：
+		// 它可能超过 watchdog 窗口，被误判为新版本启动失败并触发回退。
+		// quick_check 仍会扫描数据页，只是不校验索引一致性，足够作为启动自检。
 		var integrity string
-		if qerr := db.QueryRowContext(checkCtx, "PRAGMA integrity_check").Scan(&integrity); qerr != nil {
+		if qerr := db.QueryRowContext(checkCtx, "PRAGMA quick_check").Scan(&integrity); qerr != nil {
 			result.Message = fmt.Sprintf("数据库完整性检查执行失败: %v", qerr)
 		} else if !strings.EqualFold(strings.TrimSpace(integrity), "ok") {
 			result.Message = fmt.Sprintf("数据库完整性检查未通过: %s", integrity)

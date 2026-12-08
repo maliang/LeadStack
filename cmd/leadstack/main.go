@@ -391,8 +391,30 @@ func run() error {
 	defer cancelAlerts()
 	go alertBridge.Run(alertCtx, cfg.AlertEvalInterval)
 
+	httpSrv := &http.Server{
+		Addr:              activeListen,
+		Handler:           srv.Router(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// 不设置 WriteTimeout：/agent/ws 是长连接。
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		err := httpSrv.Serve(listener)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- fmt.Errorf("监听 %s: %w", activeListen, err)
+			return
+		}
+		serveErr <- nil
+	}()
+
 	// 升级自检（契约 51.3）：仅当 <data_dir>/upgrade/state.json 存在（即刚被新版本接管）时执行。
 	// 全部通过才删除标记（watchdog 据此认定成功）；任一失败立即退出，让 watchdog 回退。
+	// 放在 HTTP 监听启动之后：自检可能扫描大数据库，期间控制台/升级状态接口仍可访问，
+	// 不会让反向代理在自检窗口里持续返回 502。
+	logger.Info("升级自检开始")
 	if selfState, serr := api.ReadUpgradeState(api.UpgradeStatePathFor(cfg.DataDir)); serr != nil {
 		logger.Warn("读取升级状态失败，跳过自检", "err", serr)
 	} else if selfState != nil {
@@ -414,25 +436,7 @@ func run() error {
 			srv.AuditUpgradeSuccess(selfState.FromVersion, selfState.TargetVersion)
 		}
 	}
-
-	httpSrv := &http.Server{
-		Addr:              activeListen,
-		Handler:           srv.Router(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		// 不设置 WriteTimeout：/agent/ws 是长连接。
-		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-	}
-
-	serveErr := make(chan error, 1)
-	go func() {
-		err := httpSrv.Serve(listener)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- fmt.Errorf("监听 %s: %w", activeListen, err)
-			return
-		}
-		serveErr <- nil
-	}()
+	logger.Info("升级自检结束")
 
 	select {
 	case err := <-serveErr:
