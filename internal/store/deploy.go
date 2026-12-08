@@ -263,7 +263,12 @@ func (s *Store) UpdateAppSite(ctx context.Context, id string, provider, siteName
 	}
 	if sitePort != nil {
 		sets = append(sets, "site_port = ?")
-		args = append(args, *sitePort)
+		// 0 是历史契约里的「清除」：统一落 NULL，避免读回时显示 0。
+		if *sitePort == 0 {
+			args = append(args, nil)
+		} else {
+			args = append(args, *sitePort)
+		}
 	}
 	if siteType != nil {
 		sets = append(sets, "site_type = ?")
@@ -320,7 +325,12 @@ func (s *Store) UpdateAppDeploy(ctx context.Context, id string,
 		add("rollback_script", nullableStr(emptyToNil(*rollbackScript)))
 	}
 	if healthPort != nil {
-		add("healthcheck_port", *healthPort)
+		// 0 是历史契约里的「清空」：写 NULL，而不是把 0 落库（IDE-7：读回会显示 0 而不是空）。
+		if *healthPort == 0 {
+			add("healthcheck_port", nil)
+		} else {
+			add("healthcheck_port", *healthPort)
+		}
 	}
 	if len(sets) == 0 {
 		return nil

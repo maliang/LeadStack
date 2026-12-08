@@ -473,7 +473,10 @@ func (a *API) normalizeAppSite(provider, siteName string, sitePort *int, siteTyp
 }
 
 // normalizeAppSitePatch 校验并规整「修改应用」时的 provider 与站点配置（nil 表示不改）。
-func (a *API) normalizeAppSitePatch(provider *string, siteName *string, sitePort *int, siteType *string, healthcheckPath *string) (appSiteConfig, error) {
+//
+// healthcheckPath 用三态类型：缺键 = 不改；显式 null 或空串 = 清空（下面会把空串继续往下传，
+// 由存储层落 NULL，IDE-7 以前这里把空串丢掉了，清空永远不生效）。
+func (a *API) normalizeAppSitePatch(provider *string, siteName *string, sitePort *int, siteType *string, healthcheckPath patchString) (appSiteConfig, error) {
 	cfg := appSiteConfig{}
 	if provider != nil {
 		p := strings.ToLower(strings.TrimSpace(*provider))
@@ -503,11 +506,12 @@ func (a *API) normalizeAppSitePatch(provider *string, siteName *string, sitePort
 		}
 		cfg.SiteType = &st
 	}
-	if healthcheckPath != nil {
-		hp, herr := validateHealthcheckPath(*healthcheckPath)
+	if healthcheckPath.Set {
+		hp, herr := validateHealthcheckPath(derefStr(healthcheckPath.Value))
 		if herr != nil {
 			return cfg, herr
 		}
+		// 空串（含显式 null）必须继续向下传：存储层用 emptyToNil 落 NULL。
 		cfg.HealthcheckPath = &hp
 	}
 	return cfg, nil
@@ -741,7 +745,8 @@ func normalizeAppDeployV2(deployMode, targetDir, restartCmd, initScript, envJSON
 		out.RollbackScript = &v
 	}
 	if healthPort != nil {
-		// 0 是有语义的（表示清除），其余必须是合法的 TCP 端口（B-09）。
+		// 0 是有语义的（表示清除，兼容旧客户端；显式 null 由 handler 归一成 0），
+		// 其余必须是合法的 TCP 端口（B-09）。留空即清除是界面的推荐用法。
 		if *healthPort != 0 && (*healthPort < 1 || *healthPort > 65535) {
 			return out, fmt.Errorf("healthcheck_port 必须在 1-65535 之间（0 表示清除）")
 		}

@@ -1013,6 +1013,13 @@ type RunOutcome struct {
 | POST | `/releases/{id}/rollback` | 回滚（`{server_ids?}` 缺省全部成功的 run） |
 | POST | `/releases/{id}/cancel` | 取消仍在 pending/running 的 run |
 
+**`PATCH /apps/{id}` 的字段语义（三态）**：`healthcheck_path`、`healthcheck_port` 区分
+「缺键 / 显式 `null` / 有值」——缺键 = 不修改；显式 `null`（或空串 / 端口 `0`）→ 清空，
+库里落 `NULL`（不再写 `0`，读回是空而不是 `0`）；有值 = 设值。
+只改名称/描述等其他字段时健康检查配置保持不变。
+`healthcheck_port` 的 `0 = 清除` 仅为兼容旧客户端保留，界面文案已改为「留空即清除」。
+其余字段仍是老语义（缺键 = 不改，空串 = 清空），不随本次变更。
+
 **创建发布 body**：`{app_id,template_id,version,artifact_id,server_ids,concurrency?}`。
 **创建响应**：`{release:{...}, runs:[{server_id,status}]}` —— 立即返回，执行在后台异步进行（前端轮询进度）。
 
@@ -2115,7 +2122,7 @@ ls -1d /www/wwwroot/*（宝塔站点目录）
 - 下载路由注册在 `requireAuth` 组**之外**，中间件逻辑：有效签名 → 放行；否则回落 JWT + `deploy.read`；
 - 上传制品的下载地址没有扩展名，解包改为**按文件头判断**（zip `PK\x03\x04` / gzip / bzip2 / xz），都不是才当裸二进制安装。
 
-### 58.6 验收（`scripts/verify_deploy_v2.sh`，66 项）
+### 58.6 验收（`scripts/verify_deploy_v2.sh`，74 项）
 
 用两个真实项目的部署形态做样本（devssh 让命令在本机真实执行，断言检查真实文件）：
 
@@ -2124,7 +2131,7 @@ ls -1d /www/wwwroot/*（宝塔站点目录）
 | nengtan（慧碳云枢） | jar + 两个前端 + systemd 服务 + 健康检查 + 首版初始化 | inplace 接管、keep_paths、init 只跑一次、.leadstack.env 0600、restart、健康检查失败回滚 |
 | tuoluojiang（拓罗匠） | php 站点 + compose 数据卷 | 数据目录（mysql/redis data）在两次发布后完好、旧文件被 rsync --delete 清掉、compose 重启命令执行 |
 
-另含：接管向导 discover 返回 candidates/raw；二次发布不重复执行 init。
+另含：接管向导 discover 返回 candidates/raw；二次发布不重复执行 init；应用 `PATCH` 三态语义（缺键不变 / 显式 `null`、空串、`0` 清空）。
 
 ---
 
@@ -2601,7 +2608,7 @@ LEADSTACK_TRUSTED_PROXIES="127.0.0.1/32,10.0.0.0/8"   # 或 --trusted-proxies
 | 层次 | 落点 |
 |---|---|
 | Go 单测 | `internal/api/`（错误码与 `request_id`、409 文案、`agent_assets` 空数组、`env_keys` 截断）、`internal/checker/probe_via_test.go`、`internal/store/store_test.go`（`TestSummarizeReleaseStatusTerminalSemantics` 的 6 种 run 组合、`TestSummarizeReleaseStatusInFlight`） |
-| 脚本 e2e | `scripts/verify_authz.sh`（78 项：`env_keys`/`redacted` 收敛、列表不泄露、审计无明文、409 精确原因）、`scripts/verify_backup.sh`（45 项：恢复状态字段、重复上传 409、重启后 `pending=false`）、`scripts/verify_bootstrap.sh`（19 项：安装脚本阶段输出与控制端可达性自检）、`scripts/verify_deploy_v2.sh`（66 项：`healthcheck_path` 校验、`env_keys`、按授权分组选机）、`scripts/verify_deploy_rollout.sh`（35 项：1 台成功 + 1 台取消后发布必须收敛到 `canceled` 而不是 `failed`） |
+| 脚本 e2e | `scripts/verify_authz.sh`（78 项：`env_keys`/`redacted` 收敛、列表不泄露、审计无明文、409 精确原因）、`scripts/verify_backup.sh`（45 项：恢复状态字段、重复上传 409、重启后 `pending=false`）、`scripts/verify_bootstrap.sh`（19 项：安装脚本阶段输出与控制端可达性自检）、`scripts/verify_deploy_v2.sh`（74 项：`healthcheck_path` 校验、`env_keys`、应用 PATCH 三态清空、按授权分组选机）、`scripts/verify_deploy_rollout.sh`（35 项：1 台成功 + 1 台取消后发布必须收敛到 `canceled` 而不是 `failed`） |
 | 前端产物 | `internal/webui/dist/assets/` 里可 `grep` 到 `restore-status`、`中止`、`agent 代检`、`请求编号`、`该分组共` |
 
 > 上面四套脚本的断言数是实测值；13 套 `make test-e2e` 脚本合计 **601 项**（每套明细见 README「开发与验收」）。

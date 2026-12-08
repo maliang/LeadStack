@@ -930,7 +930,7 @@ export interface AppItem {
   env_json: string | null
   /** inplace 同步时保留的相对路径（逗号分隔） */
   keep_paths: string | null
-  /** 健康检查端口（0 表示清除） */
+  /** 健康检查端口；留空（null）即清除，后端仍兼容旧契约的 0 */
   healthcheck_port: number | null
   /** 环境变量键名：受限角色读不到值，后端只回键名 */
   env_keys: string[]

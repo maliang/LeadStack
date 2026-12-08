@@ -379,6 +379,10 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	app.EnvJSON = dv2.EnvJSON
 	app.KeepPaths = dv2.KeepPaths
 	app.HealthcheckPort = dv2.HealthcheckPort
+	// 创建时没有「已配置」可清，0 一律不落库（否则读回界面会显示 0）。
+	if app.HealthcheckPort != nil && *app.HealthcheckPort <= 0 {
+		app.HealthcheckPort = nil
+	}
 	app.RollbackScript = dv2.RollbackScript
 	app.DeployScript = strPtrOrNil(req.DeployScript)
 	app.DeployTemplateKind = strPtrOrNil(req.DeployTemplateKind)
@@ -434,34 +438,36 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name                  *string `json:"name"`
-		Root                  *string `json:"root"`
-		Description           *string `json:"description"`
-		Provider              *string `json:"provider"`
-		SiteName              *string `json:"site_name"`
-		SitePort              *int    `json:"site_port"`
-		SiteType              *string `json:"site_type"`
-		HealthcheckPath       *string `json:"healthcheck_path"`
-		DeployMode            *string `json:"deploy_mode"`
-		TargetDir             *string `json:"target_dir"`
-		RestartCmd            *string `json:"restart_cmd"`
-		InitScript            *string `json:"init_script"`
-		EnvJSON               *string `json:"env_json"`
-		KeepPaths             *string `json:"keep_paths"`
-		HealthcheckPort       *int    `json:"healthcheck_port"`
-		RollbackScript        *string `json:"rollback_script"`
-		DeployScript          *string `json:"deploy_script"`
-		DeployTemplateKind    *string `json:"deploy_template_kind"`
-		DeployTemplateContent *string `json:"deploy_template_content"`
+		Name        *string `json:"name"`
+		Root        *string `json:"root"`
+		Description *string `json:"description"`
+		Provider    *string `json:"provider"`
+		SiteName    *string `json:"site_name"`
+		SitePort    *int    `json:"site_port"`
+		SiteType    *string `json:"site_type"`
+		// HealthcheckPath 与 HealthcheckPort 需要区分「缺键 / 显式 null / 有值」：
+		// 界面清空发的是显式 null，用 *string 会与「没传」混在一起（IDE-7）。
+		HealthcheckPath       patchString `json:"healthcheck_path"`
+		DeployMode            *string     `json:"deploy_mode"`
+		TargetDir             *string     `json:"target_dir"`
+		RestartCmd            *string     `json:"restart_cmd"`
+		InitScript            *string     `json:"init_script"`
+		EnvJSON               *string     `json:"env_json"`
+		KeepPaths             *string     `json:"keep_paths"`
+		HealthcheckPort       patchInt    `json:"healthcheck_port"`
+		RollbackScript        *string     `json:"rollback_script"`
+		DeployScript          *string     `json:"deploy_script"`
+		DeployTemplateKind    *string     `json:"deploy_template_kind"`
+		DeployTemplateContent *string     `json:"deploy_template_content"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, "请求体格式错误: "+err.Error())
 		return
 	}
 	if req.Name == nil && req.Root == nil && req.Description == nil && req.Provider == nil &&
-		req.SiteName == nil && req.SitePort == nil && req.SiteType == nil && req.HealthcheckPath == nil &&
+		req.SiteName == nil && req.SitePort == nil && req.SiteType == nil && !req.HealthcheckPath.Set &&
 		req.DeployMode == nil && req.TargetDir == nil && req.RestartCmd == nil && req.InitScript == nil &&
-		req.EnvJSON == nil && req.KeepPaths == nil && req.HealthcheckPort == nil && req.RollbackScript == nil &&
+		req.EnvJSON == nil && req.KeepPaths == nil && !req.HealthcheckPort.Set && req.RollbackScript == nil &&
 		req.DeployScript == nil && req.DeployTemplateKind == nil && req.DeployTemplateContent == nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument,
 			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path 之一")
@@ -483,8 +489,8 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Root = &root
 	}
-	// provider 与站点配置单独更新（PATCH 语义，nil 表示不改）。
-	if req.Provider != nil || req.SiteName != nil || req.SitePort != nil || req.SiteType != nil || req.HealthcheckPath != nil {
+	// provider 与站点配置单独更新（PATCH 语义，nil 表示不改；healthcheck_path 三态）。
+	if req.Provider != nil || req.SiteName != nil || req.SitePort != nil || req.SiteType != nil || req.HealthcheckPath.Set {
 		site, serr := a.normalizeAppSitePatch(req.Provider, req.SiteName, req.SitePort, req.SiteType, req.HealthcheckPath)
 		if serr != nil {
 			writeError(w, http.StatusBadRequest, codeInvalidArgument, serr.Error())
@@ -501,8 +507,14 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.DeployMode != nil || req.TargetDir != nil || req.RestartCmd != nil || req.InitScript != nil ||
-		req.EnvJSON != nil || req.KeepPaths != nil || req.HealthcheckPort != nil || req.RollbackScript != nil {
-		dv2, derr := normalizeAppDeployV2(req.DeployMode, req.TargetDir, req.RestartCmd, req.InitScript, req.EnvJSON, req.KeepPaths, req.RollbackScript, req.HealthcheckPort)
+		req.EnvJSON != nil || req.KeepPaths != nil || req.HealthcheckPort.Set || req.RollbackScript != nil {
+		// 三态 → 规整函数的入参：缺键 = nil（不改）；显式 null = 0（历史契约里 0 即清除）；有值原样。
+		healthPort := req.HealthcheckPort.Value
+		if req.HealthcheckPort.Set && healthPort == nil {
+			zero := 0
+			healthPort = &zero
+		}
+		dv2, derr := normalizeAppDeployV2(req.DeployMode, req.TargetDir, req.RestartCmd, req.InitScript, req.EnvJSON, req.KeepPaths, req.RollbackScript, healthPort)
 		if derr != nil {
 			writeError(w, http.StatusBadRequest, codeInvalidArgument, derr.Error())
 			return

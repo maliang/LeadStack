@@ -423,6 +423,36 @@ chk_pair 200 '{"healthcheck_path":"/healthz"}' "合法 healthcheck_path 保存�
 SAVED_PATH="$(sget "$(api GET "/api/v1/apps/$APP_A" "" "$TOKEN")" '.data.healthcheck_path')"
 [ "$SAVED_PATH" = "/healthz" ] && pass "编辑保存后 healthcheck_path 未被清空（A1）" \
   || fail "healthcheck_path 被清空或丢失：$SAVED_PATH"
+
+# 三态语义（IDE-7）：缺键 = 不改；显式 null / 空串 / 0 = 清空（库中 NULL，读回不是 0）
+chk_pair 200 '{"healthcheck_path":"/healthz","healthcheck_port":18080}' "写入健康检查基线（三态）"
+chk_pair 200 '{"description":"只改描述"}' "只改描述（每键缺省）"
+TRI_KEEP="$(api GET "/api/v1/apps/$APP_A" "" "$TOKEN")"
+printf '%s' "$TRI_KEEP" | jq -e '.data.healthcheck_path == "/healthz" and .data.healthcheck_port == 18080' >/dev/null 2>&1 \
+  && pass "缺键时健康检查配置不变（IDE-7 验收 4）" \
+  || fail "缺键时健康检查被改动：$TRI_KEEP"
+TRI_NULL_PATH="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_path":null}' "$TOKEN")"
+printf '%s' "$TRI_NULL_PATH" | jq -e '.data.healthcheck_path == null and .data.healthcheck_port == 18080' >/dev/null 2>&1 \
+  && pass "显式 null 清空 healthcheck_path 且不动端口（IDE-7 验收 1/3）" \
+  || fail "显式 null 未清空路径：$TRI_NULL_PATH"
+TRI_NULL_PORT="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_port":null}' "$TOKEN")"
+printf '%s' "$TRI_NULL_PORT" | jq -e '.data.healthcheck_port == null' >/dev/null 2>&1 \
+  && pass "显式 null 清空 healthcheck_port（读回为空而不是 0，IDE-7 验收 2）" \
+  || fail "显式 null 未清空端口：$TRI_NULL_PORT"
+TRI_BOTH="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_path":"/healthz","healthcheck_port":18081}' "$TOKEN")"
+TRI_BOTH="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_path":null,"healthcheck_port":null}' "$TOKEN")"
+printf '%s' "$TRI_BOTH" | jq -e '.data.healthcheck_path == null and .data.healthcheck_port == null' >/dev/null 2>&1 \
+  && pass "路径与端口同时清空（IDE-7 验收 3）" \
+  || fail "同时清空未全部生效：$TRI_BOTH"
+TRI_ZERO="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_path":"/healthz","healthcheck_port":18082}' "$TOKEN")"
+TRI_ZERO="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_port":0}' "$TOKEN")"
+printf '%s' "$TRI_ZERO" | jq -e '.data.healthcheck_port == null' >/dev/null 2>&1 \
+  && pass "旧契约 healthcheck_port=0 仍清空且读回为空" \
+  || fail "healthcheck_port=0 未兼容：$TRI_ZERO"
+TRI_EMPTY="$(api PATCH "/api/v1/apps/$APP_A" '{"healthcheck_path":""}' "$TOKEN")"
+printf '%s' "$TRI_EMPTY" | jq -e '.data.healthcheck_path == null' >/dev/null 2>&1 \
+  && pass "空串等同于清空 healthcheck_path" \
+  || fail "空串未清空路径：$TRI_EMPTY"
 ENV_KEYS="$(api GET "/api/v1/apps/$APP_A" "" "$TOKEN" | jq -c '.data.env_keys // []' 2>/dev/null)"
 printf '%s' "$ENV_KEYS" | jq -e 'length > 0' >/dev/null 2>&1 && pass "应用响应带 env_keys 键名数组（不泄露值）" \
   || fail "缺少 env_keys：$ENV_KEYS"
@@ -435,7 +465,7 @@ step "8. 前端表单契约（A1/A2/A25）"
 #        env_keys 模式要显式告知「仅键名、保存不覆盖」。
 dist_has "健康检查路径/端口输入与提示（A1/A2）" \
   'app-healthcheck' 'app-healthcheck-port' 'apps.healthcheckPathHint' 'apps.envKeysOnly' \
-  '留空 = 不检查' '仅显示键名' 'healthcheck_path' 'env_keys'
+  '留空即清除' '仅显示键名' 'healthcheck_path' 'env_keys'
 # A25：按授权分组选机，计数必须是「已选 N 台 / 该分组共 M 台」，且分组来自授权分组而非 legacy group。
 dist_has "按授权分组选机与计数（A25）" \
   'picker.selectedCount' 'picker.groupTotal' 'picker.authorizedGroup' \

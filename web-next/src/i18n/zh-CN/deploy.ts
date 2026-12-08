@@ -283,7 +283,7 @@ const deploy: Record<string, string> = {
   'apps.form.restartCmdHint': '部署成功后在该服务器执行的命令，留空表示不重启；失败会沿用回滚步骤',
   'apps.form.healthcheckPath': '健康检查路径',
   'apps.form.healthcheckPort': '健康检查端口',
-  'apps.form.healthcheckPortHint': '留空 = 不检查；0 表示清除已配置端口',
+  'apps.form.healthcheckPortHint': '留空即清除；与健康检查路径一起使用',
   'apps.form.envJson': '环境变量（JSON）',
   'apps.form.invalid': '请先修正表单中的错误',
   'apps.form.nameRequired': '请填写应用名',

@@ -283,7 +283,7 @@ const deploy: Record<string, string> = {
   'apps.form.restartCmdHint': 'Run on each server after a successful deploy; leave empty to skip. Rollback steps still apply on failure.',
   'apps.form.healthcheckPath': 'Health check path',
   'apps.form.healthcheckPort': 'Health check port',
-  'apps.form.healthcheckPortHint': 'Leave empty to skip; 0 clears a configured port',
+  'apps.form.healthcheckPortHint': 'Leave empty to clear; used together with the health-check path',
   'apps.form.envJson': 'Environment variables (JSON)',
   'apps.form.invalid': 'Fix the errors in the form first',
   'apps.form.nameRequired': 'Enter an app name',

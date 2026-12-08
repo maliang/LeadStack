@@ -191,7 +191,7 @@ export function appPayloadFromForm(values: AppFormValues): CreateAppPayload {
 }
 
 /**
- * 健康检查端口：空 → null（不设端口）；0 → 0（后端语义是「清除端口」）；
+ * 健康检查端口：空 → null（清空该字段，后端落 NULL）；0 → 0（后端兼容旧契约，同样视为清除）；
  * 非数字或越界 → 交给后端 400，这里不静默改值。
  */
 export function parseHealthcheckPort(raw: string | number | null | undefined): number | null {
