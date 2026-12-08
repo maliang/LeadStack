@@ -142,6 +142,86 @@ function makeReleases() {
   ]
 }
 
+/** 一条「还在跑」的发布：实时刷新用例的基线数据。 */
+function liveRelease(overrides = {}) {
+  const now = Date.now()
+  return {
+    id: 'rel-live',
+    app_id: 'app-shop',
+    template_id: 'tpl-1',
+    template_name: '二进制发布',
+    version: '3.0.0',
+    status: 'running',
+    strategy: 'all',
+    canary_count: 0,
+    hold_seconds: 0,
+    concurrency: 1,
+    created_at: now - 30_000,
+    started_at: now - 30_000,
+    runs: [
+      {
+        id: 'run-live-1',
+        release_id: 'rel-live',
+        server_id: 'srv-beta',
+        server_name: 'beta-node',
+        status: 'running',
+        started_at: now - 30_000,
+        finished_at: null,
+        message: '',
+        failed_step: null,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+/** 实时刷新用例各自的 mock 状态：互不干扰，可注入「第 N 次调用推进状态 / 失败一次」。 */
+function liveState(releases) {
+  return {
+    releases,
+    actions: [],
+    releaseListCalls: 0,
+    readOnly: false,
+    permissions: null,
+    appsFail: false,
+    listFailNext: 0,
+    logStreams: {},
+    onListCall: null,
+    onDetailCall: null,
+    onLogsCall: null,
+  }
+}
+
+/**
+ * 打开一个独立上下文（独立 mock 状态）+ 登录 + 直达某个 hash 路由。
+ * env 由 run() 传入：{ browser, base, pageErrors }。
+ */
+async function openLivePage(env, state, hash, initScript) {
+  const context = await env.browser.newContext({ viewport: { width: 1280, height: 900 } })
+  await installMockApi(context, state)
+  const page = await context.newPage()
+  page.on('pageerror', (error) => env.pageErrors.push(error.message))
+  if (initScript) await page.addInitScript(initScript)
+  const calls = watchApiCalls(page)
+  await login(page, env.base, { password: PASSWORD })
+  await page.goto(`${env.base}/#${hash}`, { waitUntil: 'domcontentloaded' })
+  return { context, page, calls }
+}
+
+/** 覆写 document.visibilityState，用来验证「切后台暂停 / 切回前台补刷」。 */
+function visibilityProbe() {
+  let hidden = false
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => (hidden ? 'hidden' : 'visible'),
+  })
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  window.__setVisibility = (value) => {
+    hidden = value === 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+}
+
 function mockUser(state) {
   const permissions = state.permissions ?? (state.readOnly
     ? ['deploy.read', 'server.read']
@@ -187,6 +267,12 @@ async function installMockApi(context, state) {
     }
     if (path === '/api/v1/releases' && method === 'GET') {
       state.releaseListCalls += 1
+      // 让用例可以「在第 N 次列表请求时把发布推进到下一个状态」。
+      if (typeof state.onListCall === 'function') state.onListCall(state)
+      if (state.listFailNext > 0) {
+        state.listFailNext -= 1
+        return json(500, { error: { code: 'internal', message: 'mock 500' } })
+      }
       return json(200, { data: state.releases })
     }
     if (path === '/api/v1/releases/preview' && method === 'POST') {
@@ -241,9 +327,14 @@ async function installMockApi(context, state) {
 
     const logs = /^\/api\/v1\/releases\/([^/]+)\/runs\/([^/]+)\/logs$/.exec(path)
     if (logs && method === 'GET') {
-      return json(200, {
-        data: { logs: [{ seq: 1, ts: Date.now(), stream: 'stdout', chunk: 'deploy ok' }] },
-      })
+      const serverId = decodeURIComponent(logs[2])
+      const afterSeq = Number(url.searchParams.get('after_seq') ?? '0') || 0
+      // 用例可以按请求次数往日志流里追加内容，模拟「服务器还在输出」。
+      if (typeof state.onLogsCall === 'function') state.onLogsCall(state, serverId)
+      const stream = state.logStreams?.[serverId] ?? [
+        { seq: 1, ts: Date.now(), stream: 'stdout', chunk: 'deploy ok' },
+      ]
+      return json(200, { data: { logs: stream.filter((entry) => entry.seq > afterSeq) } })
     }
 
     const targets = /^\/api\/v1\/apps\/([^/]+)\/rollback-targets$/.exec(path)
@@ -265,6 +356,7 @@ async function installMockApi(context, state) {
     if (detail && method === 'GET') {
       const found = state.releases.find((item) => item.id === decodeURIComponent(detail[1]))
       if (!found) return json(404, { error: { code: 'not_found' } })
+      if (typeof state.onDetailCall === 'function') state.onDetailCall(state, found)
       const { runs, ...release } = found
       return json(200, { data: { release, runs } })
     }
@@ -322,6 +414,11 @@ async function run() {
     readOnly: false,
     permissions: null,
     appsFail: false,
+    listFailNext: 0,
+    logStreams: {},
+    onListCall: null,
+    onDetailCall: null,
+    onLogsCall: null,
   }
 
   try {
@@ -598,6 +695,184 @@ async function run() {
     )
     await noAppsContext.close()
     state.appsFail = false
+
+    // 12) 实时刷新：列表状态自动推进 + 终态停表
+    const env = { browser, base, pageErrors }
+    const liveA = liveState([liveRelease()])
+    const a = await openLivePage(env, liveA, '/releases')
+    await a.page.waitForSelector('.ls-deploy__row[data-release-id="rel-live"]', { timeout: 15000 })
+    check(
+      '列表首屏显示发布中',
+      (await a.page.locator('.ls-deploy__row[data-release-id="rel-live"]').innerText()).includes('发布中'),
+    )
+    check('存在进行中的发布时显示自动刷新指示', (await a.page.locator('[data-testid="releases-live"]').count()) === 1)
+    // 基线渲染完成后再让「下一次列表请求」把状态推进到 success（模拟后端推进），
+    // 这样断言的就是「不点刷新、只靠轮询」看到的更新。
+    liveA.onListCall = (state) => {
+      state.onListCall = null
+      state.releases[0].status = 'success'
+      state.releases[0].runs[0].status = 'success'
+    }
+    let autoUpdated = true
+    await a.page
+      .waitForFunction(
+        () =>
+          (
+            document.querySelector('.ls-deploy__row[data-release-id="rel-live"]')?.textContent ?? ''
+          ).includes('成功'),
+        null,
+        { timeout: 5000 },
+      )
+      .catch(() => {
+        autoUpdated = false
+      })
+    check('不点刷新，列表状态在 3 秒内自动推进到成功', autoUpdated)
+    const aAnnounce = await a.page.locator('[data-testid="releases-live-announcer"]').innerText()
+    check('状态变化进入 aria-live 播报区', aAnnounce.includes('成功'), aAnnounce.replace(/\s+/g, ' '))
+    await a.page.waitForTimeout(500)
+    const callsAtTerminal = liveA.releaseListCalls
+    await a.page.waitForTimeout(6000)
+    check(
+      '全部终态后停止轮询（Network 面板无新请求）',
+      liveA.releaseListCalls === callsAtTerminal,
+      `${callsAtTerminal} → ${liveA.releaseListCalls}`,
+    )
+    check('终态后自动刷新指示消失', (await a.page.locator('[data-testid="releases-live"]').count()) === 0)
+    await a.context.close()
+
+    // 13) 切后台暂停 / 切回前台立刻补一次
+    const liveB = liveState([liveRelease()])
+    const b = await openLivePage(env, liveB, '/releases', visibilityProbe)
+    await b.page.waitForSelector('.ls-deploy__row[data-release-id="rel-live"]', { timeout: 15000 })
+    await b.page.waitForFunction(() => true, null, { timeout: 1000 })
+    const waitCalls = async (target, timeout) => {
+      const deadline = Date.now() + timeout
+      while (Date.now() < deadline) {
+        if (liveB.releaseListCalls >= target) return true
+        await b.page.waitForTimeout(100)
+      }
+      return false
+    }
+    const firstPoll = await waitCalls(2, 6000)
+    check('进行中的发布触发第一次轮询', firstPoll, `${liveB.releaseListCalls} 次列表请求`)
+    await b.page.evaluate(() => window.__setVisibility('hidden'))
+    await b.page.waitForTimeout(300)
+    const callsHidden = liveB.releaseListCalls
+    await b.page.waitForTimeout(6000)
+    check('页面不可见时轮询暂停', liveB.releaseListCalls === callsHidden, `${callsHidden} → ${liveB.releaseListCalls}`)
+    await b.page.evaluate(() => window.__setVisibility('visible'))
+    const resumed = await waitCalls(callsHidden + 1, 1500)
+    check('切回前台立刻补一次刷新', resumed, `${callsHidden} → ${liveB.releaseListCalls}`)
+    await b.context.close()
+
+    // 14) 轮询失败可恢复：保留数据 + 重试入口 + 恢复后继续更新
+    const liveC = liveState([liveRelease()])
+    const c = await openLivePage(env, liveC, '/releases')
+    await c.page.waitForSelector('.ls-deploy__row[data-release-id="rel-live"]', { timeout: 15000 })
+    liveC.listFailNext = 1
+    let pollErrorShown = true
+    await c.page
+      .waitForSelector('[data-testid="releases-poll-error"]', { timeout: 8000 })
+      .catch(() => {
+        pollErrorShown = false
+      })
+    check('轮询失败时出现重试入口', pollErrorShown)
+    check('轮询失败不清空已有数据', (await c.page.locator('.ls-deploy__row[data-release-id="rel-live"]').count()) === 1)
+    let pollRecovered = true
+    await c.page
+      .waitForSelector('[data-testid="releases-poll-error"]', { state: 'detached', timeout: 8000 })
+      .catch(() => {
+        pollRecovered = false
+      })
+    check('恢复后提示消失并继续更新', pollRecovered && (await c.page.locator('.ls-deploy__row').count()) === 1)
+    await c.context.close()
+
+    // 15) 详情页日志增量续读：只追加、不重复、终态停表
+    const liveD = liveState([liveRelease()])
+    liveD.logStreams = {
+      'srv-beta': [{ seq: 1, ts: Date.now(), stream: 'stdout', chunk: 'step 1 done\n' }],
+    }
+    liveD.onLogsCall = (state, serverId) => {
+      const stream = state.logStreams[serverId]
+      if (!stream) return
+      stream.push({ seq: stream.length + 1, ts: Date.now(), stream: 'stdout', chunk: `line ${stream.length + 1}\n` })
+    }
+    const d = await openLivePage(env, liveD, '/releases/rel-live')
+    await d.page.waitForSelector('[data-testid="release-timeline"]', { timeout: 15000 })
+    await d.page.locator('.ls-timeline__item .ls-btn').first().click()
+    await d.page.waitForSelector('[data-testid="run-logs"]', { timeout: 5000 })
+    const logsFirst = await d.page.locator('[data-testid="run-logs"]').innerText()
+    check('展开日志先按 after_seq=0 拉全量', logsFirst.includes('step 1 done'), logsFirst.replace(/\s+/g, ' '))
+    await d.page.waitForTimeout(3200)
+    const logsSecond = await d.page.locator('[data-testid="run-logs"]').innerText()
+    check(
+      '日志在停留期间自动追加新行',
+      logsSecond.includes('line 3') || logsSecond.includes('line 4'),
+      logsSecond.replace(/\s+/g, ' '),
+    )
+    const logLines = logsSecond.split('\n').filter((line) => line.trim() !== '')
+    check('日志无重复行', new Set(logLines).size === logLines.length, `${logLines.length} 行 / ${new Set(logLines).size} 唯一`)
+    const logGets = d.calls.filter((call) => call.method === 'GET' && call.path.includes('/logs'))
+    const afterSeqs = logGets.map((call) => Number(new URL(call.url).searchParams.get('after_seq') ?? '0'))
+    check(
+      '日志续读按已拿到的最大 seq 递增 after_seq',
+      afterSeqs.length >= 2 && afterSeqs.every((seq, index) => index === 0 || seq >= afterSeqs[index - 1]),
+      afterSeqs.join(','),
+    )
+    liveD.onLogsCall = null
+    liveD.releases[0].status = 'success'
+    liveD.releases[0].runs[0].status = 'success'
+    let detailTerminal = true
+    await d.page
+      .waitForFunction(
+        () => (document.querySelector('#release-detail-title')?.textContent ?? '').includes('成功'),
+        null,
+        { timeout: 5000 },
+      )
+      .catch(() => {
+        detailTerminal = false
+      })
+    check('详情页状态在 3 秒内自动推进到成功', detailTerminal)
+    const detailAnnounce = await d.page.locator('[data-testid="release-live-announcer"]').innerText()
+    check('详情状态变化进入 aria-live 播报区', detailAnnounce.includes('成功'), detailAnnounce.replace(/\s+/g, ' '))
+    await d.page.waitForTimeout(500)
+    const detailGetsAtTerminal = d.calls.filter(
+      (call) => call.method === 'GET' && call.path === '/api/v1/releases/rel-live',
+    ).length
+    const logGetsAtTerminal = d.calls.filter((call) => call.method === 'GET' && call.path.includes('/logs')).length
+    await d.page.waitForTimeout(6000)
+    const detailGetsAfter = d.calls.filter(
+      (call) => call.method === 'GET' && call.path === '/api/v1/releases/rel-live',
+    ).length
+    const logGetsAfter = d.calls.filter((call) => call.method === 'GET' && call.path.includes('/logs')).length
+    check(
+      '详情终态后不再请求详情与日志',
+      detailGetsAfter === detailGetsAtTerminal && logGetsAfter === logGetsAtTerminal,
+      `详情 ${detailGetsAtTerminal}→${detailGetsAfter} / 日志 ${logGetsAtTerminal}→${logGetsAfter}`,
+    )
+    await d.context.close()
+
+    // 16) 组件卸载后不留定时器：离开详情页不再请求该发布
+    const liveE = liveState([liveRelease()])
+    const e = await openLivePage(env, liveE, '/releases/rel-live')
+    await e.page.waitForSelector('[data-testid="release-timeline"]', { timeout: 15000 })
+    await e.page.waitForTimeout(3200)
+    const detailCallsBeforeLeave = e.calls.filter(
+      (call) => call.method === 'GET' && call.path === '/api/v1/releases/rel-live',
+    ).length
+    check('进行中的发布在详情页自动轮询', detailCallsBeforeLeave >= 2, `${detailCallsBeforeLeave} 次详情请求`)
+    await e.page.goto(`${base}/#/releases`, { waitUntil: 'domcontentloaded' })
+    await e.page.waitForSelector('#releases-title', { timeout: 15000 })
+    await e.page.waitForTimeout(5000)
+    const detailCallsAfterLeave = e.calls.filter(
+      (call) => call.method === 'GET' && call.path === '/api/v1/releases/rel-live',
+    ).length
+    check(
+      '离开详情页后不再请求该发布（无遗留定时器）',
+      detailCallsAfterLeave === detailCallsBeforeLeave,
+      `${detailCallsBeforeLeave} → ${detailCallsAfterLeave}`,
+    )
+    await e.context.close()
 
     check('无未捕获异常', pageErrors.length === 0, pageErrors.join(' / ').slice(0, 160))
     await context.close()

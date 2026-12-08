@@ -417,7 +417,12 @@ const deploy: Record<string, string> = {
   'apps.releaseForm.createFailed': '创建发布失败',
   'apps.releaseStarted': '已创建发布 v{version}，可在发布记录查看进度。',
   'apps.releaseForm.advanced': '高级发布策略',
-  'apps.releaseForm.hideAdvanced': '收起高级策略'
+  'apps.releaseForm.hideAdvanced': '收起高级策略',
+  'live.updating': '自动刷新中',
+  'live.pollFailed': '自动刷新失败，已保留当前数据',
+  'live.announceStatus': '{app} v{version} 状态更新为 {status}',
+  'live.announceRunStatus': '{server} 状态更新为 {status}',
+  'live.announceSeparator': '；'
 }
 
 export default deploy

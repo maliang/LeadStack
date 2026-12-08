@@ -417,7 +417,12 @@ const deploy: Record<string, string> = {
   'apps.releaseForm.createFailed': 'Failed to create release',
   'apps.releaseStarted': 'Release v{version} created; track it in Release history.',
   'apps.releaseForm.advanced': 'Advanced release strategy',
-  'apps.releaseForm.hideAdvanced': 'Hide advanced strategy'
+  'apps.releaseForm.hideAdvanced': 'Hide advanced strategy',
+  'live.updating': 'Live updates on',
+  'live.pollFailed': 'Live updates failed — showing the last loaded data',
+  'live.announceStatus': '{app} v{version} is now {status}',
+  'live.announceRunStatus': '{server} is now {status}',
+  'live.announceSeparator': '; '
 }
 
 export default deploy

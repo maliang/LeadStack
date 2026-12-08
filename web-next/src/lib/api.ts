@@ -3818,8 +3818,11 @@ export const api = {
     id: string,
     serverId: string,
     afterSeq: number,
+    limit?: number,
   ): Promise<ReleaseLogEntry[]> {
     const params = new URLSearchParams({ after_seq: String(afterSeq) })
+    // 后端默认每页 1000 条并支持 limit：续读时显式给页大小，才能判断「还有没有下一页」。
+    if (limit && limit > 0) params.set('limit', String(limit))
     return request<unknown>(
       `/releases/${encodeURIComponent(id)}/runs/${encodeURIComponent(serverId)}/logs?${params.toString()}`,
     ).then(normalizeReleaseLogs)
