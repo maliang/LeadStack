@@ -114,6 +114,8 @@ interface RequestOptions {
    * 且 body 原样透传而不 JSON.stringify。
    */
   formData?: boolean
+  /** 高频轮询等场景由调用方自行展示错误时，禁止再弹全局 5xx toast。 */
+  suppressServerErrorToast?: boolean
 }
 
 interface ErrorEnvelope {
@@ -167,7 +169,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     )
     // 5xx 是服务端自身故障：页面内联提示容易被后续操作清掉，且用户需要请求编号去查日志，
     // 所以统一再弹一个常驻提示（4xx 属于表单/权限问题，交给各页内联展示，避免重复打扰）。
-    if (response.status >= 500) {
+    if (response.status >= 500 && !options.suppressServerErrorToast) {
       pushToast({ tone: 'error', title: t('errors.serverError'), message: apiError.message, requestId: apiError.requestId })
     }
     if (response.status === 401 && auth) {
@@ -2945,7 +2947,11 @@ export const api = {
 
   /** GET /system/update/status —— 升级进度（2s 轮询；重启窗口需可中断） */
   updateStatus(options?: { signal?: AbortSignal }): Promise<UpdateStatus> {
-    return request<unknown>('/system/update/status', { signal: options?.signal }).then(normalizeUpdateStatus)
+    return request<unknown>('/system/update/status', {
+      signal: options?.signal,
+      // 升级重启窗口的 502 由轮询状态机自己处理，避免每 2 秒弹一次全局错误。
+      suppressServerErrorToast: true,
+    }).then(normalizeUpdateStatus)
   },
 
   /**

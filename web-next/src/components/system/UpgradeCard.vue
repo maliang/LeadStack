@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useCan } from '@/composables/useCan'
 import { useI18n } from '@/i18n'
-import { api, type UpdateInfo, type UpdateStatus } from '@/lib/api'
+import { ApiError, api, type UpdateInfo, type UpdateStatus } from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
 import { renderReleaseNotes } from '@/lib/release-notes'
 import {
@@ -67,6 +67,7 @@ const uploadNotice = ref<string | null>(null)
 let pollTimer: number | null = null
 let pollInFlight = false
 let pollAbort: AbortController | null = null
+let pollFailureCount = 0
 /**
  * 本次提交的目标版本。自升级重启后进程内存里的 job 会丢失，
  * GET /status 只回 {current_version, running:false, history:[…]}，
@@ -193,6 +194,7 @@ async function pollStatus(): Promise<void> {
       return
     }
     job.value = status
+    pollFailureCount = 0
     // 设置页是当前 owner：把状态广播给顶栏，避免两边各轮询一次抢进度。
     window.dispatchEvent(new CustomEvent('leadstack:upgrade-status', { detail: status }))
     pollError.value = null
@@ -204,12 +206,21 @@ async function pollStatus(): Promise<void> {
       settleTerminal(status)
     }
   } catch (caught) {
-    // 重启期间 /system/update/status 可能短暂不可达：显示错误但继续轮询，不静默。
-    // 超时必须主动中断，否则浏览器连接可能挂住，pollInFlight 会永久为 true。
-    pollError.value =
+    // 重启窗口或反向代理切换时，/system/update/status 可能短暂 502/503/504。
+    // 这类错误不应每 2 秒弹一次错误：连续多次失败后才展示，并继续轮询恢复。
+    const transient =
       caught instanceof DOMException && caught.name === 'AbortError'
-        ? t('upgrade.statusTimeout')
-        : errorMessage(caught, t('upgrade.pollRetry'))
+        ? true
+        : caught instanceof ApiError && (caught.status === 0 || [502, 503, 504].includes(caught.status))
+    pollFailureCount += 1
+    if (!transient || pollFailureCount >= 30) {
+      pollError.value =
+        caught instanceof DOMException && caught.name === 'AbortError'
+          ? t('upgrade.statusTimeout')
+          : errorMessage(caught, t('upgrade.pollRetry'))
+    } else {
+      pollError.value = null
+    }
   } finally {
     window.clearTimeout(timeout)
     pollAbort = null
