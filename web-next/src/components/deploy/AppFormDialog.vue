@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import AppSelect from '@/components/AppSelect.vue'
 import ScriptUploadButton from '@/components/ScriptUploadButton.vue'
 import type { AppItem, CreateAppPayload } from '@/lib/api'
 import {
+  APP_SERVER_TAGS_MAX,
   appFormFromItem,
   appPayloadFromForm,
   emptyAppForm,
@@ -16,7 +18,10 @@ import ModalDialog from './ModalDialog.vue'
 
 /**
  * 新建 / 编辑应用。校验规则来自 lib/deploy-domain 的纯函数，错误文案走 i18n 键，
- * 提交前必过校验——「名称/标识为空」不发请求。
+ * 提交前必过校验——「名称/标识为空」不发起请求。
+ *
+ * 「服务器标签」候选由页面传入（数据 owner 在页面：`useServerTagOptions`），
+ * 本弹窗只负责选择与上限提示，不自由输入。
  */
 const props = withDefaults(
   defineProps<{
@@ -24,13 +29,25 @@ const props = withDefaults(
     app?: AppItem | null
     busy?: boolean
     error?: string | null
+    /** 候选标签（= 现有服务器标签去重） */
+    tagOptions?: string[]
+    tagOptionsLoading?: boolean
+    tagOptionsError?: string | null
   }>(),
-  { app: null, busy: false, error: null },
+  {
+    app: null,
+    busy: false,
+    error: null,
+    tagOptions: () => [],
+    tagOptionsLoading: false,
+    tagOptionsError: null,
+  },
 )
 
 const emit = defineEmits<{
   (event: 'submit', payload: CreateAppPayload): void
   (event: 'close'): void
+  (event: 'retry-tags'): void
 }>()
 
 const { t } = useI18n()
@@ -52,11 +69,52 @@ watch(
 )
 
 function submit(): void {
+  if (tagsBlockSave.value) return
   attempted.value = true
   const found = validateAppForm(form)
   errors.value = found
   if (Object.keys(found).length > 0) return
   emit('submit', appPayloadFromForm(form))
+}
+
+/** 候选标签是否还有余量（达上限后未选项 disabled，已选项仍可取消）。 */
+const tagsFull = computed(() => form.serverTags.length >= APP_SERVER_TAGS_MAX)
+
+/**
+ * 实际渲染的 chips = 现有服务器标签 ∪ 应用已绑定的标签。
+ *
+ * 只绑了一个「当前没有任何服务器持有」的标签时，它不在候选里；只要不渲染，
+ * 下次保存就会把它静默丢摔（payload 总是带完整数组）。所以已绑定的必须一并列出。
+ */
+const tagChoices = computed(() => {
+  const all = new Set<string>([...props.tagOptions, ...form.serverTags])
+  return [...all].sort((left, right) => left.localeCompare(right))
+})
+
+/** 候选里没有这个标签：说明当前没有任何服务器持有它（后端允许这种绑定） */
+function tagUnused(tag: string): boolean {
+  return !props.tagOptions.includes(tag)
+}
+
+/**
+ * 编辑已有绑定的应用时，如果候选标签拉不到，保存会把这个应用的标签整体覆盖成空数组 →
+ * 禁用保存，避免「一次保存把标签清空」。未绑定标签的编辑与新建不受影响（没有可丢的数据）。
+ */
+const tagsBlockSave = computed(
+  () =>
+    Boolean(props.tagOptionsError) &&
+    Boolean(props.app) &&
+    (props.app?.server_tags?.length ?? 0) > 0,
+)
+
+function toggleServerTag(tag: string): void {
+  const index = form.serverTags.indexOf(tag)
+  if (index !== -1) {
+    form.serverTags.splice(index, 1)
+    return
+  }
+  if (tagsFull.value) return
+  form.serverTags.push(tag)
 }
 
 const scenarioOptions = [
@@ -243,6 +301,56 @@ const scenarioHint = computed(() => {
         </template>
         <template v-if="app.env_keys_truncated">{{ t('apps.envKeysTruncated') }}</template>
       </p>
+      <div class="ls-field">
+        <div class="ls-field__row">
+          <span id="app-form-server-tags-label" class="ls-field__label">{{ t('apps.form.serverTags') }}</span>
+          <span class="ls-field__counter" :class="{ 'ls-field__counter--over': tagsFull && form.serverTags.length > 0 }">
+            {{ t('apps.form.serverTagsCount', { count: form.serverTags.length, max: APP_SERVER_TAGS_MAX }) }}
+          </span>
+        </div>
+
+        <p v-if="tagOptionsLoading" class="ls-field__hint" aria-busy="true">{{ t('common.loading') }}</p>
+
+        <div v-else-if="tagOptionsError" class="ls-notice ls-notice--error" role="alert" id="app-form-tags-error" data-testid="app-form-tags-error">
+          <p class="ls-notice__title">{{ t('apps.form.serverTagsLoadFailed') }}</p>
+          <p class="ls-notice__text">{{ tagOptionsError }}</p>
+          <button type="button" class="ls-notice__action" @click="emit('retry-tags')">
+            {{ t('common.retry') }}
+          </button>
+        </div>
+
+        <div v-else-if="tagChoices.length === 0" data-testid="app-form-tags-empty">
+          <p class="ls-field__hint">{{ t('apps.form.serverTagsEmpty') }}</p>
+          <RouterLink class="ls-btn ls-btn--small" to="/servers">
+            {{ t('apps.form.serverTagsEmptyAction') }}
+          </RouterLink>
+        </div>
+
+        <div v-else class="ls-chip-group" role="group" aria-labelledby="app-form-server-tags-label">
+          <button
+            v-for="tag in tagChoices"
+            :key="tag"
+            type="button"
+            class="ls-chip ls-chip--button"
+            :class="{
+              'ls-chip--muted': !form.serverTags.includes(tag),
+              'ls-chip--active': form.serverTags.includes(tag),
+            }"
+            :aria-pressed="form.serverTags.includes(tag)"
+            :disabled="tagsFull && !form.serverTags.includes(tag)"
+            :data-tag="tag"
+            :data-tag-unused="tagUnused(tag) || undefined"
+            @click="toggleServerTag(tag)"
+          >
+            {{ tag }}
+            <span v-if="tagUnused(tag)" class="ls-badge ls-badge--warning">{{ t('appDetail.serverTagsNoServers') }}</span>
+          </button>
+        </div>
+
+        <span class="ls-field__hint">
+          {{ tagsFull ? t('apps.form.serverTagsMax', { max: APP_SERVER_TAGS_MAX }) : t('apps.form.serverTagsHint') }}
+        </span>
+      </div>
       <label class="ls-field" for="app-form-description">
         <span class="ls-field__label">{{ t('apps.form.note') }}</span>
         <textarea id="app-form-description" v-model="form.description" class="ls-input ls-textarea" rows="2" :placeholder="t('apps.form.notePlaceholder')" />
@@ -274,8 +382,9 @@ const scenarioHint = computed(() => {
         id="app-form-submit"
         type="button"
         class="ls-btn ls-btn--primary"
-        :disabled="busy"
+        :disabled="busy || tagsBlockSave"
         :aria-busy="busy"
+        :aria-describedby="tagsBlockSave ? 'app-form-tags-error' : undefined"
         @click="submit"
       >
         {{ busy ? t('common.loading') : app ? t('common.save') : t('common.create') }}

@@ -5354,6 +5354,11 @@ body.ls-scroll-locked {
   gap: var(--ls-space-2);
 }
 
+/* 发布弹窗「目标服务器」选项加载中的骨架行（三态稿 T5）：只给尺寸，色块复用 .ls-skeleton */
+.ls-release-form__skeleton {
+  height: 1.75rem;
+}
+
 .ls-field__error {
   color: var(--ls-danger);
   font:

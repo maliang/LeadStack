@@ -8,7 +8,10 @@ import {
   appHasInlineRecipe,
   canaryMaxFor,
   emptyReleaseForm,
+  RELEASE_TARGETS_BLOCKED_ID,
+  reconcileReleaseTargetIds,
   releasePayloadFromForm,
+  resolveReleaseTargets,
   validateReleaseForm,
   type ReleaseFormErrors,
   type ReleaseFormValues,
@@ -19,6 +22,9 @@ import ModalDialog from './ModalDialog.vue'
 /**
  * 发起发布：应用 / 版本 / 模板 / 目标服务器 / 灰度策略，先「预览计划」再提交。
  * 预览是只读请求（POST /releases/preview），失败不阻断修改表单，但提交前必过校验。
+ *
+ * 目标服务器区按应用的 `server_tags` 三态渲染（未绑定 / 正常 / 无命中），
+ * 判据全部在 `resolveReleaseTargets` 纯函数里，两个入口（发布记录页 / 应用内快速发布）共用。
  */
 const props = withDefaults(
   defineProps<{
@@ -29,13 +35,27 @@ const props = withDefaults(
     initialAppId?: string
     busy?: boolean
     error?: string | null
+    /** 选项加载中：先于一切空态判断，避免把「还没加载」误读成「没有可用服务器」 */
+    optionsLoading?: boolean
+    /** 选项至少成功拉过一次 */
+    optionsLoaded?: boolean
+    /** 选项加载失败 */
+    optionsFailed?: boolean
   }>(),
-  { initialAppId: '', busy: false, error: null },
+  {
+    initialAppId: '',
+    busy: false,
+    error: null,
+    optionsLoading: false,
+    optionsLoaded: true,
+    optionsFailed: false,
+  },
 )
 
 const emit = defineEmits<{
   (event: 'submit', payload: ReturnType<typeof releasePayloadFromForm>): void
   (event: 'close'): void
+  (event: 'retry-options'): void
 }>()
 
 const { t } = useI18n()
@@ -44,6 +64,28 @@ const errors = ref<ReleaseFormErrors>({})
 const attempted = ref(false)
 
 const selectedApp = computed(() => props.apps.find((app) => app.id === form.appId) ?? null)
+
+/**
+ * 目标服务器三态/计数/阻断的唯一口径。
+ * 还没拉过选项时一律算「加载中」：直接当作加载完会把 0 台误报成 T4「没有可用服务器」。
+ */
+const targets = computed(() =>
+  resolveReleaseTargets({
+    appId: form.appId,
+    appServerTags: selectedApp.value?.server_tags ?? [],
+    servers: props.servers,
+    optionsLoading: props.optionsLoading || (!props.optionsLoaded && !props.optionsFailed),
+    optionsFailed: props.optionsFailed,
+  }),
+)
+
+/** 标签命中提示里的标签串（中文用顿号，英文用逗号；越出代码用分隔符键） */
+const targetTagList = computed(() => targets.value.tags.join(t('apps.releaseForm.targetsTagSeparator')))
+
+/** 切换应用后一次性提示「已清除 n 台」，只在本次重算发生过清理时出现 */
+const clearedCount = ref(0)
+/** 上一次已结算的 appId：对话框打开时的初始赋值不算「切换应用」 */
+let lastAppId = ''
 const useInlineRecipe = computed(() => Boolean(selectedApp.value && appHasInlineRecipe(selectedApp.value)))
 const isScriptOnly = computed(() => selectedApp.value?.deploy_mode === 'script')
 const preview = ref<ReleasePreview | null>(null)
@@ -75,9 +117,30 @@ watch(
     artifactName.value = ''
     artifactUploading.value = false
     advancedOpen.value = false
+    clearedCount.value = 0
+    lastAppId = form.appId
     if (artifactInput.value) artifactInput.value.value = ''
   },
   { immediate: true },
+)
+
+/**
+ * 切换应用时目标列表重算，并把已勾选但不匹配的服务器清掉——
+ * 不能带着隐性越界目标提交（后端的标签校验会直接 400）。
+ */
+watch(
+  () => form.appId,
+  (next) => {
+    if (next === lastAppId) return
+    lastAppId = next
+    const nextIds = reconcileReleaseTargetIds(form.serverIds, targets.value.available)
+    if (nextIds.removed > 0) form.serverIds = nextIds.ids
+    clearedCount.value = nextIds.removed
+    if (form.serverIds.length < 2 && form.strategy === 'canary') form.strategy = 'all'
+    // 应用变了，旧预览结果不再对应新目标
+    preview.value = null
+    previewError.value = null
+  },
 )
 
 const canaryMax = computed(() => canaryMaxFor(form.serverIds.length))
@@ -135,6 +198,7 @@ async function runPreview(): Promise<void> {
   const found = formErrors()
   errors.value = found
   attempted.value = true
+  if (targets.value.blocked) return
   if (found.appId || found.version || found.templateId || found.serverIds) return
   previewing.value = true
   try {
@@ -148,6 +212,7 @@ async function runPreview(): Promise<void> {
 }
 
 function submit(): void {
+  if (targets.value.blocked) return
   attempted.value = true
   const found = formErrors()
   errors.value = found
@@ -212,8 +277,76 @@ function submit(): void {
 
       <fieldset class="ls-form__group">
         <legend class="ls-field__label">{{ t('apps.releaseForm.targets') }}</legend>
-        <ul class="ls-modal__choices ls-modal__choices--scroll" data-testid="release-targets">
-          <li v-for="server in servers" :key="server.id">
+
+        <!-- T1 正常态：只列命中服务器 -->
+        <p v-if="targets.state === 'matched'" class="ls-field__hint" data-testid="release-targets-hint">
+          {{ t('apps.releaseForm.targetsTagHint', { tags: targetTagList }) }}
+        </p>
+        <!-- T6 未选应用 -->
+        <p v-else-if="targets.state === 'no-app'" class="ls-field__hint">{{ t('apps.releaseForm.targetsPickApp') }}</p>
+        <!-- T5 选项加载中 -->
+        <div
+          v-else-if="targets.state === 'loading'"
+          class="ls-modal__choices ls-modal__choices--scroll"
+          aria-busy="true"
+          data-testid="release-targets-loading"
+        >
+          <div v-for="n in 3" :key="n" class="ls-skeleton ls-release-form__skeleton" />
+        </div>
+        <!-- T7 选项加载失败 -->
+        <div
+          v-else-if="targets.state === 'load-failed'"
+          :id="RELEASE_TARGETS_BLOCKED_ID"
+          class="ls-notice ls-notice--error"
+          role="alert"
+          data-testid="release-targets-load-failed"
+        >
+          <p class="ls-notice__title">{{ t('apps.releaseForm.targetsLoadFailedTitle') }}</p>
+          <p class="ls-notice__text">{{ error || t('apps.releaseForm.optionsFailed') }}</p>
+          <button type="button" class="ls-notice__action" @click="emit('retry-options')">
+            {{ t('common.retry') }}
+          </button>
+        </div>
+        <!-- T4 授权范围内没有服务器（与 T3 成因不同，文案必须分开） -->
+        <div
+          v-else-if="targets.state === 'no-servers'"
+          :id="RELEASE_TARGETS_BLOCKED_ID"
+          class="ls-banner ls-banner--warning"
+          role="alert"
+          data-testid="release-targets-no-servers"
+        >
+          <AppIcon name="alert-triangle" size="1rem" />
+          <div class="ls-banner__body">
+            <p class="ls-banner__title">{{ t('apps.releaseForm.targetsNoServersTitle') }}</p>
+            <p class="ls-banner__text">{{ t('apps.releaseForm.targetsNoServersText') }}</p>
+          </div>
+        </div>
+        <!-- T2 未绑定标签：退化到全部服务器 -->
+        <div v-else-if="targets.state === 'unbound'" class="ls-notice" role="status" data-testid="release-targets-unbound">
+          <p class="ls-notice__title">{{ t('apps.releaseForm.targetsUnboundTitle') }}</p>
+          <p class="ls-notice__text">{{ t('apps.releaseForm.targetsUnboundText') }}</p>
+        </div>
+        <!-- T3 标签无命中 -->
+        <div
+          v-else
+          :id="RELEASE_TARGETS_BLOCKED_ID"
+          class="ls-banner ls-banner--warning"
+          role="alert"
+          data-testid="release-targets-no-match"
+        >
+          <AppIcon name="alert-triangle" size="1rem" />
+          <div class="ls-banner__body">
+            <p class="ls-banner__title">{{ t('apps.releaseForm.targetsNoMatchTitle') }}</p>
+            <p class="ls-banner__text">{{ t('apps.releaseForm.targetsNoMatchText', { tags: targetTagList }) }}</p>
+          </div>
+        </div>
+
+        <ul
+          v-if="targets.state === 'matched' || targets.state === 'unbound'"
+          class="ls-modal__choices ls-modal__choices--scroll"
+          data-testid="release-targets"
+        >
+          <li v-for="server in targets.available" :key="server.id">
             <label class="ls-modal__choice">
               <input
                 type="checkbox"
@@ -226,6 +359,29 @@ function submit(): void {
             </label>
           </li>
         </ul>
+
+        <p
+          v-if="targets.state === 'matched'"
+          class="ls-deploy__count"
+          aria-live="polite"
+          data-testid="release-targets-count"
+        >
+          {{ t('apps.releaseForm.targetsCount', { available: targets.hitCount, total: targets.total }) }}
+        </p>
+        <p
+          v-else-if="targets.state === 'unbound'"
+          class="ls-deploy__count"
+          aria-live="polite"
+          data-testid="release-targets-count"
+        >
+          {{ t('apps.releaseForm.targetsTotalOnly', { total: targets.total }) }}
+        </p>
+        <p v-if="targets.state === 'matched' && targets.hitCount < targets.total" class="ls-field__hint">
+          {{ t('apps.releaseForm.targetsCountHint') }}
+        </p>
+        <p v-if="clearedCount > 0" class="ls-field__hint" role="status" data-testid="release-targets-cleared">
+          {{ t('apps.releaseForm.targetsCleared', { count: clearedCount }) }}
+        </p>
         <span v-if="errors.serverIds" class="ls-field__error" role="alert">{{ t(errors.serverIds) }}</span>
       </fieldset>
 
@@ -272,7 +428,14 @@ function submit(): void {
       </fieldset>
 
       <div class="ls-form__actions">
-        <button id="release-form-preview" type="button" class="ls-btn" :disabled="previewing" @click="runPreview">
+        <button
+          id="release-form-preview"
+          type="button"
+          class="ls-btn"
+          :disabled="previewing || targets.blocked"
+          :aria-describedby="targets.blocked ? RELEASE_TARGETS_BLOCKED_ID : undefined"
+          @click="runPreview"
+        >
           {{ previewing ? t('common.loading') : t('release.preview') }}
         </button>
       </div>
@@ -299,8 +462,9 @@ function submit(): void {
         id="release-form-submit"
         type="button"
         class="ls-btn ls-btn--primary"
-        :disabled="busy"
+        :disabled="busy || targets.blocked"
         :aria-busy="busy"
+        :aria-describedby="targets.blocked ? RELEASE_TARGETS_BLOCKED_ID : undefined"
         @click="submit"
       >
         {{ busy ? t('common.loading') : t('apps.releaseForm.submit') }}
