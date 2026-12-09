@@ -1,4 +1,4 @@
-import type { AppItem, CreateAppPayload, Release, ReleaseStatus, Server } from './api'
+import type { AppItem, CreateAppPayload, HealthcheckProbe, Release, ReleaseStatus, Server } from './api'
 
 /**
  * 发布域纯函数：筛选、状态映射、表单校验。
@@ -22,6 +22,10 @@ export interface AppFormValues {
   deployMode: string
   healthcheckPath: string
   healthcheckPort: string
+  /** 探测位置三选一（迁移 0021）；清空语义 = 选 server（后端 null/空串也回到 server） */
+  healthcheckProbe: HealthcheckProbe
+  /** 自定义探测主机（仅 probe=custom 时参与校验与提交；切走时保留，方便切回） */
+  healthcheckProbeHost: string
   restartCmd: string
   envJson: string
   /** inplace: 接管既有目录 */
@@ -56,6 +60,8 @@ export function emptyAppForm(): AppFormValues {
     deployMode: 'release',
     healthcheckPath: '',
     healthcheckPort: '',
+    healthcheckProbe: 'server',
+    healthcheckProbeHost: '',
     restartCmd: '',
     envJson: '',
     targetDir: '',
@@ -100,6 +106,8 @@ export function appFormFromItem(app: AppItem): AppFormValues {
     deployMode: app.deploy_mode || 'release',
     healthcheckPath: app.healthcheck_path ?? '',
     healthcheckPort: app.healthcheck_port === null ? '' : String(app.healthcheck_port),
+    healthcheckProbe: app.healthcheck_probe ?? 'server',
+    healthcheckProbeHost: app.healthcheck_probe_host ?? '',
     restartCmd: app.restart_cmd ?? '',
     envJson: app.env_json ?? '',
     targetDir: app.target_dir ?? '',
@@ -136,7 +144,70 @@ export function validateAppForm(values: AppFormValues): AppFormErrors {
   if ((values.scenario === 'compose' || values.scenario === 'systemd') && values.deployTemplateContent.trim() === '') {
     errors.deployTemplateContent = 'apps.form.templateContentRequired'
   }
+  const probeHostError = healthcheckProbeHostErrorKey(values)
+  if (probeHostError) errors.healthcheckProbeHost = probeHostError
   return errors
+}
+
+/* ------------------------------ 健康检查探测位置 ------------------------------ */
+
+export const HEALTHCHECK_PROBES: readonly HealthcheckProbe[] = ['server', 'loopback', 'custom']
+
+/** 探测位置文案键（三选一按钮与只读展示共用一份）。 */
+export function healthcheckProbeLabelKey(probe: string | null | undefined): string {
+  return probe === 'loopback' || probe === 'custom' ? `apps.probe.${probe}` : 'apps.probe.server'
+}
+
+/** 探测位置的说明键：告诉用户「探测从哪台机器发起」。 */
+export function healthcheckProbeHintKey(probe: string | null | undefined): string {
+  return probe === 'loopback' || probe === 'custom' ? `apps.probe.hint.${probe}` : 'apps.probe.hint.server'
+}
+
+/** IPv6 字面量：用 URL 解析器判合法（`[]` 内不允许再带端口/路径）。 */
+function isIPv6Literal(host: string): boolean {
+  if (!host.includes(':')) return false
+  try {
+    // 方括号包住的 IPv6 是唯一能让 URL 解析器接受的字面量形式。
+    const parsed = new URL(`http://[${host}]/`)
+    return parsed.hostname.startsWith('[') && parsed.port === ''
+  } catch {
+    return false
+  }
+}
+
+/** 主机名 / 点分 IPv4（与后端 probeHostPattern 同口径）。 */
+const PROBE_HOST_PATTERN = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/
+const PROBE_HOST_MAX = 253
+
+/**
+ * 自定义探测主机校验（保存前就给出**具体**原因，不等后端 400 才报「保存失败」）。
+ *
+ * 规则与后端 normalizeProbeHost 逐条对齐：只接受主机名 / IPv4 / 方括号 IPv6，
+ * 协议、路径、查询串、端口、用户名、空白一律拒绝并说明原因。
+ * 返回 i18n 键；通过（或当前不是 custom）返回 null。
+ */
+export function healthcheckProbeHostErrorKey(
+  values: Pick<AppFormValues, 'healthcheckProbe' | 'healthcheckProbeHost'>,
+): string | null {
+  if (values.healthcheckProbe !== 'custom') return null
+  const host = values.healthcheckProbeHost.trim()
+  if (host === '') return 'apps.form.probeHostRequired'
+  if (/\s/.test(host)) return 'apps.form.probeHostWhitespace'
+  if (host.includes('://')) return 'apps.form.probeHostScheme'
+  if (/[/?#]/.test(host)) return 'apps.form.probeHostPath'
+  if (host.includes('@')) return 'apps.form.probeHostUser'
+  if (host.startsWith('[')) {
+    if (!host.endsWith(']')) return 'apps.form.probeHostIpv6Bracket'
+    const inner = host.slice(1, -1)
+    // 方括号里只能是 IPv6；[1.2.3.4] 这种写法后端也会拒绝。
+    if (!isIPv6Literal(inner)) return 'apps.form.probeHostIpv6Invalid'
+    return null
+  }
+  if (host.includes(':')) {
+    return isIPv6Literal(host) ? 'apps.form.probeHostIpv6NoBracket' : 'apps.form.probeHostPort'
+  }
+  if (host.length > PROBE_HOST_MAX || !PROBE_HOST_PATTERN.test(host)) return 'apps.form.probeHostInvalid'
+  return null
 }
 
 export function appPayloadFromForm(values: AppFormValues): CreateAppPayload {
@@ -146,6 +217,12 @@ export function appPayloadFromForm(values: AppFormValues): CreateAppPayload {
     description: values.description.trim() || undefined,
     healthcheck_path: values.healthcheckPath.trim() || null,
     healthcheck_port: parseHealthcheckPort(values.healthcheckPort),
+    // 三选一总是显式下发当前选择：缺键等于「不改」，会让界面上切回默认静默丢失。
+    healthcheck_probe: values.healthcheckProbe,
+    // custom 才带主机；非 custom 缺键 = 后端保留原值（切回来不用重填）。
+    ...(values.healthcheckProbe === 'custom'
+      ? { healthcheck_probe_host: values.healthcheckProbeHost.trim() }
+      : {}),
     env_json: values.envJson.trim() || null,
     // 总是携带完整数组（所见即所存）：PATCH 缺键等于「不改」，会让界面上的改动静默丢失。
     server_tags: [...values.serverTags],

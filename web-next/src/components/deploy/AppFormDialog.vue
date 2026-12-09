@@ -6,9 +6,12 @@ import ScriptUploadButton from '@/components/ScriptUploadButton.vue'
 import type { AppItem, CreateAppPayload } from '@/lib/api'
 import {
   APP_SERVER_TAGS_MAX,
+  HEALTHCHECK_PROBES,
   appFormFromItem,
   appPayloadFromForm,
   emptyAppForm,
+  healthcheckProbeHintKey,
+  healthcheckProbeLabelKey,
   validateAppForm,
   type AppFormErrors,
   type AppFormValues,
@@ -130,6 +133,23 @@ const scenarioHint = computed(() => {
   const option = scenarioOptions.find((item) => item.value === form.scenario) ?? scenarioOptions[0]
   return t(option.hintKey)
 })
+
+/** 探测位置三选一：文案与说明都从纯函数取，页面不各写一套。 */
+const probeOptions = HEALTHCHECK_PROBES.map((probe) => ({
+  value: probe,
+  labelKey: healthcheckProbeLabelKey(probe),
+  testId: `app-form-probe-${probe}`,
+}))
+
+const probeHint = computed(() => t(healthcheckProbeHintKey(form.healthcheckProbe)))
+
+/**
+ * 「生效探测地址」只展示**后端已保存配置**算出的结果（healthcheck_target.url）：
+ * 端口回退（healthcheck_port 空 → site_port）只在后端做一份，前端不重算，
+ * 否则界面显示的地址与真实探测地址会有第二套口径。
+ */
+const savedTarget = computed(() => props.app?.healthcheck_target ?? null)
+const savedTargetUrl = computed(() => savedTarget.value?.url ?? '')
 </script>
 
 <template>
@@ -277,6 +297,50 @@ const scenarioHint = computed(() => {
         </div>
       </template>
 
+      <div class="ls-field">
+        <span id="app-form-probe-label" class="ls-field__label">{{ t('apps.form.healthcheckProbe') }}</span>
+        <div
+          id="app-form-probe"
+          class="ls-mode-picker"
+          role="radiogroup"
+          aria-labelledby="app-form-probe-label"
+          data-testid="app-form-probe"
+        >
+          <button
+            v-for="option in probeOptions"
+            :id="`app-form-probe-${option.value}`"
+            :key="option.value"
+            class="ls-mode-picker__item"
+            :class="{ 'is-active': form.healthcheckProbe === option.value }"
+            type="button"
+            role="radio"
+            :aria-checked="form.healthcheckProbe === option.value"
+            :data-testid="option.testId"
+            @click="form.healthcheckProbe = option.value"
+          >
+            {{ t(option.labelKey) }}
+          </button>
+        </div>
+        <span class="ls-field__hint">{{ probeHint }}</span>
+      </div>
+      <label v-if="form.healthcheckProbe === 'custom'" class="ls-field" for="app-healthcheck-host">
+        <span class="ls-field__label">{{ t('apps.form.healthcheckProbeHost') }}</span>
+        <input
+          id="app-healthcheck-host"
+          v-model="form.healthcheckProbeHost"
+          class="ls-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          :placeholder="t('apps.form.healthcheckProbeHostPlaceholder')"
+          :aria-invalid="Boolean(errors.healthcheckProbeHost)"
+          data-testid="app-form-probe-host"
+        />
+        <span v-if="errors.healthcheckProbeHost" class="ls-field__error" role="alert">
+          {{ t(errors.healthcheckProbeHost) }}
+        </span>
+        <span v-else class="ls-field__hint">{{ t('apps.form.healthcheckProbeHostHint') }}</span>
+      </label>
       <div class="ls-field__row">
         <label class="ls-field" for="app-healthcheck">
           <span class="ls-field__label">{{ t('apps.form.healthcheckPath') }}</span>
@@ -288,6 +352,21 @@ const scenarioHint = computed(() => {
           <input id="app-healthcheck-port" v-model="form.healthcheckPort" class="ls-input" type="number" min="0" max="65535" inputmode="numeric" autocomplete="off" />
           <span class="ls-field__hint">{{ t('apps.form.healthcheckPortHint') }}</span>
         </label>
+      </div>
+      <div class="ls-field">
+        <span class="ls-field__label">{{ t('apps.form.healthcheckTarget') }}</span>
+        <p class="ls-readonly-value" data-testid="app-form-health-target">
+          <template v-if="savedTargetUrl">{{ savedTargetUrl }}</template>
+          <span v-else class="ls-deploy__muted">
+            {{ app ? t('apps.form.healthcheckTargetUnset') : t('apps.form.healthcheckTargetAfterSave') }}
+          </span>
+        </p>
+        <span class="ls-field__hint">
+          <template v-if="savedTarget">
+            {{ savedTarget.on_target ? t('apps.probe.onTarget') : t('apps.probe.fromControl') }} ·
+          </template>
+          {{ t('apps.form.healthcheckTargetHint') }}
+        </span>
       </div>
       <label v-if="form.scenario !== 'baota'" class="ls-field" for="app-form-env">
         <span class="ls-field__label">{{ t('apps.form.envJson') }}</span>

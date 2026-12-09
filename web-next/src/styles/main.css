@@ -5366,6 +5366,20 @@ body.ls-scroll-locked {
   overflow-wrap: anywhere;
 }
 
+/* 只读值（如「生效探测地址」）：虚线边框 + 灰底，一眼看出不可编辑、值是后端算的。 */
+.ls-readonly-value {
+  display: block;
+  margin: 0;
+  padding: var(--ls-space-2) var(--ls-space-3);
+  border: 1px dashed var(--ls-border-strong);
+  border-radius: var(--ls-radius-sm);
+  background: var(--ls-surface-muted);
+  color: var(--ls-text);
+  font:
+    400 var(--ls-text-sm) / 1.6 var(--ls-font-mono);
+  overflow-wrap: anywhere;
+}
+
 .ls-preview {
   display: flex;
   flex-direction: column;

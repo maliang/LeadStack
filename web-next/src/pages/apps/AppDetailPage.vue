@@ -12,6 +12,7 @@ import { api, type AppItem, type CreateAppPayload, type Release } from '@/lib/ap
 import {
   appScenario,
   appScenarioLabelKey,
+  healthcheckProbeLabelKey,
   releaseDurationSeconds,
   releaseStats,
   releaseStatusLabelKey,
@@ -33,6 +34,9 @@ const { can } = useCan()
 const canRead = computed(() => can('deploy.read'))
 const canWrite = computed(() => can('deploy.write'))
 const appId = computed(() => String(route.params.id ?? ''))
+
+/** 生效探测地址由后端计算（含端口回退），页面只读展示，不自己拼。 */
+const healthTarget = computed(() => app.value?.healthcheck_target ?? null)
 
 const app = ref<AppItem | null>(null)
 const releases = ref<Release[]>([])
@@ -270,6 +274,22 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
             <div class="ls-kv__row">
               <dt>{{ app.deploy_mode === 'inplace' ? t('apps.form.targetDir') : t('apps.form.root') }}</dt>
               <dd class="ls-kv__value ls-deploy__mono">{{ app.target_dir || app.root || t('common.na') }}</dd>
+            </div>
+            <div class="ls-kv__row">
+              <dt>{{ t('appDetail.healthcheckProbe') }}</dt>
+              <dd class="ls-kv__value" data-testid="app-detail-health-probe">
+                {{ t(healthcheckProbeLabelKey(app.healthcheck_probe)) }}
+                <span v-if="healthTarget" class="ls-badge ls-badge--muted">
+                  {{ healthTarget.on_target ? t('apps.probe.onTarget') : t('apps.probe.fromControl') }}
+                </span>
+              </dd>
+            </div>
+            <div class="ls-kv__row">
+              <dt>{{ t('appDetail.healthcheckTarget') }}</dt>
+              <dd class="ls-kv__value ls-deploy__mono" data-testid="app-detail-health-target">
+                <template v-if="healthTarget?.url">{{ healthTarget.url }}</template>
+                <span v-else class="ls-deploy__muted">{{ t('appDetail.healthcheckTargetUnset') }}</span>
+              </dd>
             </div>
             <div class="ls-kv__row">
               <dt>{{ t('appDetail.healthcheck') }}</dt>

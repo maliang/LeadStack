@@ -210,6 +210,17 @@ const deleteDetails = computed(() => {
                 {{ app.name }}
               </RouterLink>
               <span class="ls-deploy__slug">{{ app.slug }}</span>
+              <!-- 生效探测地址由后端算（含端口回退），列表直接展示，不自己拼 -->
+              <span
+                v-if="app.healthcheck_target?.url"
+                class="ls-deploy__slug"
+                data-testid="apps-health-target"
+              >
+                {{ t('apps.healthTargetShort', { url: app.healthcheck_target.url }) }}
+                <span v-if="app.healthcheck_target.on_target" class="ls-badge ls-badge--muted">
+                  {{ t('apps.probe.onTarget') }}
+                </span>
+              </span>
             </td>
             <td>{{ t(appScenarioLabelKey(appScenario(app))) }}</td>
             <td class="ls-deploy__mono" :title="app.target_dir || app.root || ''">{{ app.target_dir || app.root || t('common.na') }}</td>
