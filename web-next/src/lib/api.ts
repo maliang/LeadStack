@@ -893,6 +893,28 @@ export interface DiscoverResult {
 }
 export type BaotaSiteType = 'static' | 'php' | string
 
+/**
+ * 健康检查探测位置（后端迁移 0021）：server=服务器地址 / loopback=本机回环 / custom=自定义主机。
+ * 缺失或未知值一律按 server 处理（与后端 normalizeHealthProbeMode 同口径）。
+ */
+export type HealthcheckProbe = 'server' | 'loopback' | 'custom'
+
+/**
+ * 后端计算的「生效探测地址」（只读）。界面直接展示 `url`，不自己拼地址、不自己做端口回退。
+ * 显示与发布时的真实探测共用后端同一份解析结果。
+ */
+export interface HealthcheckTarget {
+  probe: HealthcheckProbe
+  host: string
+  /** 已解析端口（healthcheck_port 为空时已回退 site_port；都为空为 0） */
+  port: number
+  path: string
+  /** 实际请求地址；缺路径或端口（server 模式还缺目标服务器）时为空串 */
+  url: string
+  /** true = 由目标机发出（loopback / custom）；false = 控制端直连（server） */
+  on_target: boolean
+}
+
 export interface AppItem {
   id: string
   name: string
@@ -932,6 +954,12 @@ export interface AppItem {
   keep_paths: string | null
   /** 健康检查端口；留空（null）即清除，后端仍兼容旧契约的 0 */
   healthcheck_port: number | null
+  /** 探测位置（迁移 0021）；旧后端不返回时按默认 server 处理 */
+  healthcheck_probe: HealthcheckProbe
+  /** 自定义探测主机（仅 probe=custom 生效；IPv6 已带方括号） */
+  healthcheck_probe_host: string | null
+  /** 只读：生效探测地址（后端解析，界面只展示） */
+  healthcheck_target: HealthcheckTarget | null
   /** 环境变量键名：受限角色读不到值，后端只回键名 */
   env_keys: string[]
   /** 键名列表是否被截断（后端 env_keys_truncated） */
@@ -1040,6 +1068,16 @@ export interface CreateAppPayload {
   env_json?: string | null
   keep_paths?: string | null
   healthcheck_port?: number | null
+  /**
+   * 探测位置。PATCH 三态：缺键 = 不改；显式 null / 空串 = 清空（回到 server）；有值 = 设值。
+   * 表单是三选一，所以总是显式带上当前选择。
+   */
+  healthcheck_probe?: HealthcheckProbe | null
+  /**
+   * 自定义主机。只在 probe=custom 时携带：非 custom 时缺键（后端保留原值，切回 custom 可复用），
+   * 与后端「切走不删、只忽略」的语义一致。
+   */
+  healthcheck_probe_host?: string | null
 }
 
 export interface CreateTemplatePayload {
@@ -2131,6 +2169,29 @@ export function normalizeRelease(input: unknown): Release {
   }
 }
 
+/** 探测位置归一：未知/缺失一律 server（与后端 normalizeHealthProbeMode 同口径）。 */
+export function normalizeHealthcheckProbe(value: unknown): HealthcheckProbe {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return text === 'loopback' || text === 'custom' ? text : 'server'
+}
+
+/**
+ * 只读生效探测地址归一。字段缺失（旧后端）返回 null：界面据此不展示地址，
+ * 也不退回到前端自己拼地址（口径不一致会误导用户）。
+ */
+export function normalizeHealthcheckTarget(input: unknown): HealthcheckTarget | null {
+  const raw = toRecord(input)
+  if (!raw) return null
+  return {
+    probe: normalizeHealthcheckProbe(raw.probe),
+    host: toText(raw.host) ?? '',
+    port: toNumber(raw.port) ?? 0,
+    path: toText(raw.path) ?? '',
+    url: toText(raw.url) ?? '',
+    on_target: raw.on_target === true,
+  }
+}
+
 export function normalizeApp(input: unknown): AppItem {
   const raw = toRecord(input) ?? {}
   const lastReleaseRaw = raw.last_release ?? raw.latest_release
@@ -2158,6 +2219,9 @@ export function normalizeApp(input: unknown): AppItem {
     env_json: typeof raw.env_json === 'string' ? raw.env_json : null,
     keep_paths: toText(raw.keep_paths),
     healthcheck_port: toNumber(raw.healthcheck_port),
+    healthcheck_probe: normalizeHealthcheckProbe(raw.healthcheck_probe),
+    healthcheck_probe_host: toText(raw.healthcheck_probe_host),
+    healthcheck_target: normalizeHealthcheckTarget(raw.healthcheck_target),
     env_keys: Array.isArray(raw.env_keys)
       ? raw.env_keys.filter((key): key is string => typeof key === 'string')
       : [],
