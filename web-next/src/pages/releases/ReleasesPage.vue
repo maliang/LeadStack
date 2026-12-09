@@ -120,20 +120,34 @@ const dialogOpen = ref(false)
 const templateOptions = ref<DeployTemplate[]>([])
 const serverOptions = ref<Server[]>([])
 const optionsError = ref<string | null>(null)
+const optionsLoading = ref(false)
+const optionsLoaded = ref(false)
+const optionsFailed = ref(false)
 const notice = ref('')
 
-
-async function openDialog(): Promise<void> {
+/** 发布选项加载（模板 + 服务器）。失败时让弹窗进入可重试的加载失败态。 */
+async function loadDialogOptions(): Promise<void> {
+  if (optionsLoading.value) return
   clearWriteError()
   optionsError.value = null
-  dialogOpen.value = true
+  optionsFailed.value = false
+  optionsLoading.value = true
   try {
     const [templates, servers] = await Promise.all([api.templates(), api.servers()])
     templateOptions.value = templates
     serverOptions.value = servers
   } catch (caught) {
+    optionsFailed.value = true
     optionsError.value = errorMessage(caught, t('apps.releaseForm.optionsFailed'))
+  } finally {
+    optionsLoading.value = false
+    optionsLoaded.value = true
   }
+}
+
+async function openDialog(): Promise<void> {
+  dialogOpen.value = true
+  await loadDialogOptions()
 }
 
 async function submitRelease(payload: Parameters<typeof create>[0]): Promise<void> {
@@ -324,7 +338,11 @@ function resetFilters(): void {
       :initial-app-id="typeof route.query.app === 'string' ? route.query.app : ''"
       :busy="writeBusy"
       :error="writeError"
+      :options-loading="optionsLoading"
+      :options-loaded="optionsLoaded"
+      :options-failed="optionsFailed"
       @submit="submitRelease"
+      @retry-options="loadDialogOptions"
       @close="dialogOpen = false"
     />
   </section>

@@ -941,6 +941,11 @@ export interface AppItem {
   /** 后端可能聚合出的统计；缺失时前端用 releases 列表本地折算 */
   release_count: number
   server_count: number
+  /**
+   * 应用绑定的服务器标签（迁移 0020）：多标签为 OR，目标服务器持任一标签即匹配。
+   * 空数组 = 未绑定，发布范围为全部服务器；字段缺失一律按空数组处理。
+   */
+  server_tags: string[]
   last_release: Release | null
 }
 
@@ -1040,6 +1045,11 @@ export interface CreateAppPayload {
   env_json?: string | null
   keep_paths?: string | null
   healthcheck_port?: number | null
+  /**
+   * 服务器标签。PATCH 三态：缺键 = 不改；[] = 清空；非空 = 整体覆盖。
+   * 表单总是带上完整数组（所见即所存），避免「先保存后静默丢标签」。
+   */
+  server_tags?: string[]
 }
 
 export interface CreateTemplatePayload {
@@ -2214,6 +2224,10 @@ export function normalizeApp(input: unknown): AppItem {
     redacted: raw.redacted === true,
     release_count: toNumber(raw.release_count ?? raw.releases_count) ?? 0,
     server_count: toNumber(raw.server_count ?? raw.target_count) ?? 0,
+    // 字段缺失/为 null 一律按「未绑定」处理；不能把 null 传给 .length
+    server_tags: Array.isArray(raw.server_tags)
+      ? raw.server_tags.filter((tag): tag is string => typeof tag === 'string' && tag !== '')
+      : [],
     last_release: lastRelease,
   }
 }

@@ -6,6 +6,7 @@ import AppFormDialog from '@/components/deploy/AppFormDialog.vue'
 import QuickReleaseDialog from '@/components/deploy/QuickReleaseDialog.vue'
 import RollbackDialog from '@/components/deploy/RollbackDialog.vue'
 import { useCan } from '@/composables/useCan'
+import { useServerTagOptions } from '@/composables/useServerTagOptions'
 import { useI18n } from '@/i18n'
 import { api, type AppItem, type CreateAppPayload, type Release } from '@/lib/api'
 import {
@@ -15,6 +16,7 @@ import {
   releaseStats,
   releaseStatusLabelKey,
   releaseStatusTone,
+  releaseTargetServers,
 } from '@/lib/deploy-domain'
 import { errorMessage } from '@/lib/errors'
 import { formatDateTime, formatRelativeTime } from '@/lib/format'
@@ -51,6 +53,40 @@ const title = computed(() => app.value?.name || appId.value)
 const latest = computed<Release | null>(() => releases.value[0] ?? null)
 const stats = computed(() => (latest.value ? releaseStats(latest.value) : null))
 
+/**
+ * 服务器标签命中情况：详情页额外拉一次 `GET /servers`（本页是这次请求的 owner）。
+ * 拿不到时保持 null，界面显示「无法核对」+ 重试——绝不把「拉不到」误报成「无服务器」。
+ */
+const {
+  servers: tagServers,
+  tags: tagOptionList,
+  loading: tagOptionsLoading,
+  loaded: tagOptionsLoaded,
+  error: tagOptionsError,
+  refresh: refreshTagOptions,
+} = useServerTagOptions()
+
+const appServerTags = computed(() => app.value?.server_tags ?? [])
+
+/** 已绑定的标签中，有服务器持有的那些（OR 语义下，任一服务器持该标签即算命中） */
+const tagHits = computed<Set<string> | null>(() => {
+  if (!tagOptionsLoaded.value && tagOptionsError.value) return null
+  const hits = new Set<string>()
+  for (const server of releaseTargetServers(tagServers.value, appServerTags.value)) {
+    for (const tag of server.tags) {
+      if (appServerTags.value.includes(tag)) hits.add(tag)
+    }
+  }
+  return hits
+})
+
+/** 命中情况无法核对（拉服务器列表失败）——与「标签下真的没服务器」是两回事 */
+const tagHitsUnknown = computed(() => tagHits.value === null)
+
+function tagHasServers(tag: string): boolean {
+  return tagHits.value?.has(tag) ?? false
+}
+
 async function load(keep = false): Promise<void> {
   if (!canRead.value || !appId.value) return
   if (keep) refreshing.value = true
@@ -76,11 +112,15 @@ async function load(keep = false): Promise<void> {
   }
 }
 
-onMounted(() => void load())
+onMounted(() => {
+  void load()
+  if (canRead.value) void refreshTagOptions()
+})
 watch(appId, () => {
   app.value = null
   releases.value = []
   void load()
+  void refreshTagOptions()
 })
 
 async function submitEdit(payload: CreateAppPayload): Promise<void> {
@@ -197,6 +237,37 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
               <dd class="ls-kv__value">{{ t(appScenarioLabelKey(appScenario(app))) }}</dd>
             </div>
             <div class="ls-kv__row">
+              <dt>{{ t('apps.form.serverTags') }}</dt>
+              <dd class="ls-kv__value" data-testid="app-detail-server-tags">
+                <span v-if="appServerTags.length === 0" class="ls-deploy__muted">
+                  {{ t('appDetail.serverTagsUnbound') }}
+                </span>
+                <span v-else-if="tagOptionsLoading && !tagOptionsLoaded" class="ls-deploy__muted">
+                  {{ t('common.loading') }}
+                </span>
+                <template v-else-if="tagHitsUnknown">
+                  <span class="ls-deploy__muted">{{ t('appDetail.serverTagsUnknown') }}</span>
+                  <button type="button" class="ls-btn ls-btn--small" @click="refreshTagOptions()">
+                    {{ t('common.retry') }}
+                  </button>
+                </template>
+                <span v-else class="ls-chip-group">
+                  <span
+                    v-for="tag in appServerTags"
+                    :key="tag"
+                    class="ls-chip"
+                    :class="{ 'ls-chip--warn': !tagHasServers(tag) }"
+                    :data-tag="tag"
+                  >
+                    {{ tag }}
+                    <span v-if="!tagHasServers(tag)" class="ls-badge ls-badge--warning">
+                      {{ t('appDetail.serverTagsNoServers') }}
+                    </span>
+                  </span>
+                </span>
+              </dd>
+            </div>
+            <div class="ls-kv__row">
               <dt>{{ app.deploy_mode === 'inplace' ? t('apps.form.targetDir') : t('apps.form.root') }}</dt>
               <dd class="ls-kv__value ls-deploy__mono">{{ app.target_dir || app.root || t('common.na') }}</dd>
             </div>
@@ -310,7 +381,11 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
       :app="app"
       :busy="actionBusy"
       :error="actionError"
+      :tag-options="tagOptionList"
+      :tag-options-loading="tagOptionsLoading"
+      :tag-options-error="tagOptionsError"
       @submit="submitEdit"
+      @retry-tags="refreshTagOptions"
       @close="editing = false"
     />
     <QuickReleaseDialog
