@@ -2482,6 +2482,36 @@ body.ls-scroll-locked {
   color: var(--ls-danger);
 }
 
+/* ---------- 自动刷新指示（列表 / 详情共用） ---------- */
+
+.ls-live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ls-space-1);
+  color: var(--ls-text-muted);
+  font: 400 var(--ls-text-xs) / 1.6 var(--ls-font-sans);
+  white-space: nowrap;
+}
+
+.ls-live__dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--ls-success);
+  animation: ls-live-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ls-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.25;
+  }
+}
+
 .ls-chip-group {
   display: inline-flex;
   flex-wrap: wrap;

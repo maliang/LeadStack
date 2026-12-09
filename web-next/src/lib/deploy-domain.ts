@@ -234,6 +234,23 @@ export function releaseStatusLabelKey(status: string | null | undefined): string
     : 'releases.status.pending'
 }
 
+/** 未进终态的状态：只要还有这些状态，页面就该继续自动刷新。 */
+export const ACTIVE_RELEASE_STATUSES: ReleaseStatus[] = ['pending', 'running']
+
+/** 单条状态是否还会继续变化（终态 success/failed/canceled 为 false）。 */
+export function releaseStatusIsActive(status: string | null | undefined): boolean {
+  return ACTIVE_RELEASE_STATUSES.includes(status as ReleaseStatus)
+}
+
+/**
+ * 这条发布是否还需要轮询：状态未进终态，或任一服务器 run 仍在跑。
+ * 列表页「有任意一条为真就轮询」、详情页「本条为真就轮询」都用这一个口径。
+ */
+export function releaseIsActive(release: Release): boolean {
+  if (releaseStatusIsActive(release.status)) return true
+  return (release.runs ?? []).some((run) => releaseStatusIsActive(run.status))
+}
+
 /** 状态 → 语义色调（颜色只有这三档 + 中性，避免同义异色）。 */
 export function releaseStatusTone(status: string | null | undefined): 'success' | 'danger' | 'warning' | 'muted' {
   if (status === 'success') return 'success'

@@ -6,9 +6,10 @@ import AppIcon from '@/components/AppIcon.vue'
 import ReleaseFormDialog from '@/components/deploy/ReleaseFormDialog.vue'
 import { useApps } from '@/composables/useApps'
 import { useCan } from '@/composables/useCan'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { useReleases } from '@/composables/useReleases'
 import { useI18n } from '@/i18n'
-import { api, type DeployTemplate, type Server } from '@/lib/api'
+import { api, type DeployTemplate, type Release, type Server } from '@/lib/api'
 import {
   buildAppNameMap,
   filterReleases,
@@ -23,8 +24,9 @@ import { formatRelativeTime } from '@/lib/format'
 /**
  * 发布列表页：全量发布单 + 筛选 + 发起发布（含计划预览）。
  *
- * 数据 owner：useReleases（列表 / 三态 / 创建）；应用下拉复用 useApps，
+ * 数据 owner：useReleases（列表 / 三态 / 创建 / 有发布在跑时的自动轮询）；应用下拉复用 useApps，
  * 模板与服务器列表只在打开「发起发布」弹窗时按需拉取（读页面不发多余请求）。
+ * 状态变化走 aria-live="polite" 播报，页面本身不弹提示、不打断阅读。
  */
 const route = useRoute()
 const { t } = useI18n()
@@ -33,8 +35,21 @@ const { can } = useCan()
 const canRead = computed(() => can('deploy.read'))
 const canWrite = computed(() => can('deploy.write'))
 
-const { releases, state, error, loaded, refreshing, refresh, create, writeBusy, writeError, clearWriteError } =
-  useReleases({ enabled: () => canRead.value })
+const {
+  releases,
+  state,
+  error,
+  loaded,
+  refreshing,
+  refresh,
+  create,
+  writeBusy,
+  writeError,
+  clearWriteError,
+  live,
+  pollError,
+  kick,
+} = useReleases({ enabled: () => canRead.value })
 const { apps } = useApps({ enabled: () => canRead.value })
 /** 列表接口只返回 app_id：复用应用下拉这一次请求建表，绝不按行再拉。 */
 const appNames = computed(() => buildAppNameMap(apps.value))
@@ -51,6 +66,28 @@ const visible = computed(() =>
     appId: appFilter.value,
     appNames: appNames.value,
   }),
+)
+
+/** 状态变更播报：只播变化，不播首屏；最多念两条，避免刷屏。 */
+const liveMessage = useLiveAnnouncer<{ id: string; status: string; label: string; version: string }>(
+  () =>
+    releases.value.map((release: Release) => ({
+      id: release.id,
+      status: release.status,
+      label: releaseAppLabel(release, appNames.value),
+      version: release.version,
+    })),
+  (changed) =>
+    changed
+      .slice(0, 2)
+      .map((entry) =>
+        t('live.announceStatus', {
+          app: entry.label,
+          version: entry.version,
+          status: t(releaseStatusLabelKey(entry.status)),
+        }),
+      )
+      .join(t('live.announceSeparator')),
 )
 
 const dialogOpen = ref(false)
@@ -117,6 +154,10 @@ function resetFilters(): void {
         <p class="ls-deploy__subtitle">{{ t('releases.description') }}</p>
       </div>
       <div class="ls-deploy__actions">
+        <span v-if="live" class="ls-live" data-testid="releases-live">
+          <span class="ls-live__dot" aria-hidden="true" />
+          {{ t('live.updating') }}
+        </span>
         <button id="releases-refresh" type="button" class="ls-btn" :disabled="loading || refreshing" @click="refresh">
           <AppIcon name="refresh" size="1rem" />
           {{ t('common.refresh') }}
@@ -133,11 +174,13 @@ function resetFilters(): void {
       <p class="ls-notice__text">{{ t('releases.noPermissionText') }}</p>
     </div>
 
-    <div v-if="error && loaded" class="ls-notice ls-notice--error" role="alert">
-      <p class="ls-notice__title">{{ t('releases.loadFailed') }}</p>
-      <p class="ls-notice__text">{{ error }}</p>
-      <button type="button" class="ls-notice__action" @click="refresh">{{ t('common.retry') }}</button>
+    <div v-if="pollError" class="ls-notice ls-notice--error" role="alert" data-testid="releases-poll-error">
+      <p class="ls-notice__title">{{ t('live.pollFailed') }}</p>
+      <p class="ls-notice__text">{{ pollError }}</p>
+      <button type="button" class="ls-notice__action" @click="kick">{{ t('common.retry') }}</button>
     </div>
+
+    <p class="ls-visually-hidden" aria-live="polite" data-testid="releases-live-announcer">{{ liveMessage }}</p>
 
     <p v-if="notice" class="ls-ok-hint" role="status">{{ notice }}</p>
 
