@@ -183,6 +183,12 @@ const deploy: Record<string, string> = {
   'releases.createdAt': 'Created',
   'releases.description': 'Release history across apps. Open a row for per-server progress and logs.',
   'releases.emptyDescription': 'Create an app and publish a version from Apps.',
+  'releases.emptyScopeEmptyText':
+    'Your role does not include any servers, so no releases can be shown. Check your permissions, or ask an administrator to add you to a group or grant server access.',
+  'releases.emptyScopeEmptyTitle': 'No servers in your scope yet',
+  'releases.emptyScopeNoMatchText':
+    'Releases are shown for the servers you are authorized to access; none of them has been released yet.',
+  'releases.emptyScopeNoMatchTitle': 'No releases in your scope yet',
   'releases.emptyTitle': 'No releases yet',
   'releases.newRelease': 'New release',
   'releases.progress': 'Progress (ok/failed/active)',

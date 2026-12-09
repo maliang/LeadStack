@@ -183,6 +183,12 @@ const deploy: Record<string, string> = {
   'releases.createdAt': '创建时间',
   'releases.description': '所有应用的发布历史；点击行查看逐服务器进度与日志。',
   'releases.emptyDescription': '在「应用」里创建应用并发布一个版本。',
+  'releases.emptyScopeEmptyText':
+    '你的角色授权范围内没有任何服务器，因此看不到发布记录。请确认权限配置，或联系管理员把你加入分组 / 授权服务器。',
+  'releases.emptyScopeEmptyTitle': '当前账号还没有被授权的服务器',
+  'releases.emptyScopeNoMatchText':
+    '发布记录只展示你被授权服务器上的发布；这些服务器还没有发布过版本。',
+  'releases.emptyScopeNoMatchTitle': '当前授权范围内暂无发布记录',
   'releases.emptyTitle': '还没有发布记录',
   'releases.newRelease': '发起发布',
   'releases.progress': '进度（成功/失败/进行中）',

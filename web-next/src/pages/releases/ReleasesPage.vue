@@ -37,6 +37,7 @@ const canWrite = computed(() => can('deploy.write'))
 
 const {
   releases,
+  emptyReason,
   state,
   error,
   loaded,
@@ -58,6 +59,31 @@ const keyword = ref('')
 const statusFilter = ref('')
 const appFilter = ref('')
 const loading = computed(() => state.value === 'loading')
+
+/**
+ * 空态文案按后端的空集归因切换（GET /releases 的 empty_reason）。
+ *
+ * 默认文案是「还没有发布记录，去发一个」——对受限范围用户是错的引导：他可能连
+ * 授权服务器都没有，既发不了也看不到，只会去反复检查权限配置。
+ */
+const emptyCopy = computed(() => {
+  switch (emptyReason.value) {
+    case 'scope_empty':
+      return {
+        title: 'releases.emptyScopeEmptyTitle',
+        text: 'releases.emptyScopeEmptyText',
+      }
+    case 'scope_no_match':
+      return {
+        title: 'releases.emptyScopeNoMatchTitle',
+        text: 'releases.emptyScopeNoMatchText',
+      }
+    default:
+      return { title: 'releases.emptyTitle', text: 'releases.emptyDescription' }
+  }
+})
+/** 范围为空时用户没有可发布目标，不展示「发起发布」按钮（避免点开才发现没服务器）。 */
+const canCreateFromEmpty = computed(() => canWrite.value && emptyReason.value !== 'scope_empty')
 
 const visible = computed(() =>
   filterReleases(releases.value, {
@@ -230,9 +256,9 @@ function resetFilters(): void {
     </div>
 
     <div v-else-if="releases.length === 0" class="ls-empty">
-      <p class="ls-empty__title">{{ t('releases.emptyTitle') }}</p>
-      <p class="ls-empty__text">{{ t('releases.emptyDescription') }}</p>
-      <button v-if="canWrite" type="button" class="ls-btn ls-btn--primary" @click="openDialog">
+      <p class="ls-empty__title">{{ t(emptyCopy.title) }}</p>
+      <p class="ls-empty__text">{{ t(emptyCopy.text) }}</p>
+      <button v-if="canCreateFromEmpty" type="button" class="ls-btn ls-btn--primary" @click="openDialog">
         {{ t('releases.newRelease') }}
       </button>
     </div>
