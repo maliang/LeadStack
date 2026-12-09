@@ -194,7 +194,7 @@ func (o *deployOrchestrator) runOneBaota(ctx context.Context, release *store.Rel
 		return
 	case healthCheckNotExecuted:
 		// 探测无法执行不自动回滚（回滚解决不了缺 curl，还会破坏已成功的变更）。
-		logf("system", "健康检查未执行: "+res.Reason+"（不自动回滚）\n")
+		logf("system", "探测未执行: "+res.Reason+"（健康检查判失败，不自动回滚）\n")
 		o.finishRun(ctx, run, store.ReleaseStatusFailed, -1,
 			"部署后健康检查未执行: "+res.Reason, strPtrOrNil(deploy.StepHealthCheck), logf)
 		return

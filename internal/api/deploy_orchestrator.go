@@ -544,7 +544,7 @@ func (o *deployOrchestrator) runOne(ctx context.Context, release *store.Release,
 			return
 		case healthCheckNotExecuted:
 			// 探测无法执行与「探测失败」不同：回滚解决不了缺 curl/通道不可用，还会破坏成功的变更。
-			logf("system", "健康检查未执行: "+res.Reason+"（不自动回滚）\n")
+			logf("system", "探测未执行: "+res.Reason+"（健康检查判失败，不自动回滚）\n")
 			o.finishRun(ctx, run, store.ReleaseStatusFailed, -1,
 				"部署后健康检查未执行: "+res.Reason, strPtrOrNil(deploy.StepHealthCheck), logf)
 			return

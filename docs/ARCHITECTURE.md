@@ -2106,7 +2106,7 @@ ALTER TABLE apps ADD COLUMN healthcheck_port INTEGER;-- 健康检查端口
 
 ### 58.3 健康检查（两条通道共用）
 
-**探测位置（迁移 0020）**：
+**探测位置（迁移 0021）**：
 
 ```sql
 ALTER TABLE apps ADD COLUMN healthcheck_probe      TEXT NOT NULL DEFAULT 'server'; -- server | loopback | custom

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestAppProbeDefaultsAndUpdate 覆盖迁移 0020 的读写：
+// TestAppProbeDefaultsAndUpdate 覆盖迁移 0021 的读写：
 // 默认 server、可设 custom + 主机、清空回 server 且主机落 NULL。
 func TestAppProbeDefaultsAndUpdate(t *testing.T) {
 	st := newTestStore(t)

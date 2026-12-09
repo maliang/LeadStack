@@ -1,4 +1,4 @@
--- 0020_healthcheck_probe.sql — 健康检查的探测位置（服务器地址 / 本机回环 / 自定义主机）。
+-- 0021_healthcheck_probe.sql — 健康检查的探测位置（服务器地址 / 本机回环 / 自定义主机）。
 --
 -- healthcheck_probe      探测位置，server（默认）/ loopback / custom。
 --                        server = 用服务器接入地址探测（与迁移前完全一致）；

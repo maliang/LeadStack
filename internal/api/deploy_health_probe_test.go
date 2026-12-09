@@ -197,7 +197,7 @@ func TestHealthCheckProbeNotExecutedDoesNotRollback(t *testing.T) {
 		t.Fatalf("探测未执行不应自动回滚，实际执行了 %d 个计划", len(f.runner.plans))
 	}
 	logs := runLogText(t, f.env, f.runID)
-	if !strings.Contains(logs, "健康检查未执行") || !strings.Contains(logs, "不自动回滚") {
+	if !strings.Contains(logs, "探测未执行") || !strings.Contains(logs, "不自动回滚") {
 		t.Fatalf("日志应明确「未执行」且不自动回滚: %q", logs)
 	}
 }
@@ -468,7 +468,7 @@ func TestBaotaHealthCheckNotExecutedDoesNotRollback(t *testing.T) {
 		t.Fatalf("探测未执行不应回滚，解压次数 = %d，调用序列 = %v", unzips, f.panel.snapshot())
 	}
 	logs := runLogText(t, f.env, "run-baota")
-	if !strings.Contains(logs, "健康检查未执行") || !strings.Contains(logs, "不自动回滚") {
+	if !strings.Contains(logs, "探测未执行") || !strings.Contains(logs, "不自动回滚") {
 		t.Fatalf("日志应明确未执行且不自动回滚: %q", logs)
 	}
 }

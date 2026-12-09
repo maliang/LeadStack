@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,8 +19,9 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO apps (id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
 		                   deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script,
-		                   deploy_script, deploy_template_kind, deploy_template_content, healthcheck_probe, healthcheck_probe_host)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                   deploy_script, deploy_template_kind, deploy_template_content, server_tags,
+		                   healthcheck_probe, healthcheck_probe_host)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		app.ID, app.Name, app.Slug, nullableStr(app.Root), nullableStr(app.Description), app.CreatedAt,
 		defaultProvider(app.Provider), nullableStr(app.SiteName), nullableIntFromPtr(app.SitePort),
 		nullableStr(app.SiteType), nullableStr(app.HealthcheckPath),
@@ -27,6 +29,7 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 		nullableStr(app.InitScript), nullableStr(app.EnvJSON), nullableStr(app.KeepPaths),
 		nullableIntFromPtr(app.HealthcheckPort), nullableStr(app.RollbackScript),
 		nullableStr(app.DeployScript), nullableStr(app.DeployTemplateKind), nullableStr(app.DeployTemplateContent),
+		encodeTagsJSON(app.ServerTags),
 		defaultHealthProbe(app.HealthcheckProbe), nullableStr(app.HealthcheckProbeHost))
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -42,7 +45,7 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 // 收敛成一份而不是三个查询各写一遍：加列时只改这里，避免「列表改了、详情忘了」。
 const appColumns = `id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
 	deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script, deploy_script, deploy_template_kind, deploy_template_content,
-	healthcheck_probe, healthcheck_probe_host`
+	server_tags, healthcheck_probe, healthcheck_probe_host`
 
 // GetApp 按 ID 查询应用。
 func (s *Store) GetApp(ctx context.Context, id string) (*App, error) {
@@ -79,11 +82,12 @@ func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	return out, nil
 }
 
-// UpdateApp 更新应用的名称/根目录/描述（nil 表示不改）。
-func (s *Store) UpdateApp(ctx context.Context, id string, name, root, description *string) (*App, error) {
+// UpdateApp 更新应用的名称/根目录/描述与目标服务器标签（nil 表示不改）。
+// serverTags 非 nil 时整体覆盖（空切片 = 清空绑定，回退为全量发布范围）。
+func (s *Store) UpdateApp(ctx context.Context, id string, name, root, description *string, serverTags *[]string) (*App, error) {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		sets := make([]string, 0, 3)
-		args := make([]any, 0, 4)
+		sets := make([]string, 0, 4)
+		args := make([]any, 0, 5)
 		if name != nil {
 			sets = append(sets, "name = ?")
 			args = append(args, *name)
@@ -95,6 +99,10 @@ func (s *Store) UpdateApp(ctx context.Context, id string, name, root, descriptio
 		if description != nil {
 			sets = append(sets, "description = ?")
 			args = append(args, nullableStr(emptyToNil(*description)))
+		}
+		if serverTags != nil {
+			sets = append(sets, "server_tags = ?")
+			args = append(args, encodeTagsJSON(*serverTags))
 		}
 		if len(sets) == 0 {
 			return nil
@@ -172,12 +180,13 @@ func scanApp(row interface{ Scan(...any) error }) (*App, error) {
 		healthPort                                              sql.NullInt64
 		rbScript                                                sql.NullString
 		deployScript, deployTemplateKind, deployTemplateContent sql.NullString
+		serverTagsJSON                                          sql.NullString
 		healthProbe, healthProbeHost                            sql.NullString
 	)
 	err := row.Scan(&app.ID, &app.Name, &app.Slug, &root, &desc, &app.CreatedAt,
 		&provider, &siteName, &sitePort, &siteType, &health,
 		&deployMode, &targetDir, &restartCmd, &initScript, &envJSON, &keepPaths, &healthPort, &rbScript,
-		&deployScript, &deployTemplateKind, &deployTemplateContent,
+		&deployScript, &deployTemplateKind, &deployTemplateContent, &serverTagsJSON,
 		&healthProbe, &healthProbeHost)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -215,9 +224,27 @@ func scanApp(row interface{ Scan(...any) error }) (*App, error) {
 	app.DeployScript = strPtr(deployScript)
 	app.DeployTemplateKind = strPtr(deployTemplateKind)
 	app.DeployTemplateContent = strPtr(deployTemplateContent)
+	// server_tags：NULL/空串/非法 JSON 一律按空数组处理（不因脏数据 500），
+	// 并保证是空切片而不是 nil，让 API 恒返回 [] 而不是 null。
+	app.ServerTags = parseTagsJSON(serverTagsJSON.String)
+	if app.ServerTags == nil {
+		app.ServerTags = []string{}
+	}
 	app.HealthcheckProbe = defaultHealthProbe(healthProbe.String)
 	app.HealthcheckProbeHost = strPtr(healthProbeHost)
 	return &app, nil
+}
+
+// encodeTagsJSON 把标签切片序列化为库里的 JSON 文本；空值统一写 '[]'。
+func encodeTagsJSON(tags []string) string {
+	if len(tags) == 0 {
+		return "[]"
+	}
+	encoded, err := json.Marshal(tags)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
 }
 
 // 应用部署方式：builtin（SSH/agent 执行 shell 计划）与 baota（宝塔面板 API）。
@@ -249,7 +276,7 @@ func defaultProvider(p string) string {
 	return AppProviderBuiltin
 }
 
-// 健康检查探测位置（迁移 0020）。
+// 健康检查探测位置（迁移 0021）。
 const (
 	// HealthProbeServer 用服务器接入地址探测（默认，与迁移前行为一致）。
 	HealthProbeServer = "server"
@@ -356,7 +383,7 @@ func (s *Store) UpdateAppSite(ctx context.Context, id string, provider, siteName
 	return nil
 }
 
-// UpdateAppProbe 更新健康检查探测位置（迁移 0020 的两列）。
+// UpdateAppProbe 更新健康检查探测位置（迁移 0021 的两列）。
 //
 // nil 表示不改；要清空就往传入的空串里写——probe 清空回到 server（列默认值），
 // probeHost 清空落 NULL。不做业务校验（主机格式与「custom 必须有主机」在 API 层）。

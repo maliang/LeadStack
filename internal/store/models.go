@@ -323,7 +323,7 @@ type App struct {
 	SitePort        *int    `json:"site_port"`
 	SiteType        *string `json:"site_type"`
 	HealthcheckPath *string `json:"healthcheck_path"`
-	// 健康检查探测位置（迁移 0020）：server（默认）/ loopback / custom。
+	// 健康检查探测位置（迁移 0021）：server（默认）/ loopback / custom。
 	HealthcheckProbe string `json:"healthcheck_probe"`
 	// HealthcheckProbeHost 仅 custom 有效：主机名 / IPv4 / IPv6（IPv6 用方括号）。
 	HealthcheckProbeHost *string `json:"healthcheck_probe_host"`
@@ -340,6 +340,10 @@ type App struct {
 	DeployScript          *string `json:"deploy_script"`
 	DeployTemplateKind    *string `json:"deploy_template_kind"`
 	DeployTemplateContent *string `json:"deploy_template_content"`
+	// ServerTags 是应用绑定的发布目标服务器标签（迁移 0020）。
+	// 空数组表示不限制（发布范围 = 全部服务器）；非空时目标必须持任一标签（OR）。
+	// 读路径永远给出空切片而不是 nil，避免 JSON 里出现 null（对齐 servers.tags 的容错口径）。
+	ServerTags []string `json:"server_tags"`
 }
 
 // DeployTemplate 是部署模板（版本化文本，发布时冻结快照）。

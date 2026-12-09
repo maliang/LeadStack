@@ -64,6 +64,16 @@ var _ healthProber = (*deployHealthProber)(nil)
 
 // ProbeHTTP 在目标机上对 url 发起一次 GET。
 func (p *deployHealthProber) ProbeHTTP(ctx context.Context, serverID, url string) healthProbeOutcome {
+	out := p.probe(ctx, serverID, url)
+	if p.logger != nil {
+		p.logger.Debug("目标机健康检查完成", "server_id", serverID, "url", url,
+			"executed", out.Executed, "ok", out.OK, "status_code", out.StatusCode, "reason", out.Reason)
+	}
+	return out
+}
+
+// probe 按服务器接入方式把探测下到目标机。
+func (p *deployHealthProber) probe(ctx context.Context, serverID, url string) healthProbeOutcome {
 	srv, err := p.st.GetServer(ctx, serverID)
 	if err != nil {
 		return healthProbeNotExecuted("读取服务器 %s 失败: %v", serverID, err)
@@ -249,7 +259,7 @@ func (o *deployOrchestrator) runHealthCheck(ctx context.Context, app *store.App,
 	if target.Host == "" {
 		// 脏数据（custom 但主机为空）：不静默通过，也不回滚——这是配置问题。
 		reason := "探测位置为自定义主机，但 healthcheck_probe_host 为空"
-		logf("system", "健康检查未执行: "+reason+"\n")
+		logf("system", "探测未执行: "+reason+"（健康检查判失败，不自动回滚）\n")
 		return healthCheckResult{Status: healthCheckNotExecuted, Reason: reason}
 	}
 

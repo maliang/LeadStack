@@ -12,7 +12,7 @@ import (
 	"github.com/maliang/leadstack/internal/store"
 )
 
-// 探测位置相关的解析与校验（迁移 0020）。
+// 探测位置相关的解析与校验（迁移 0021）。
 //
 // 本文件是**唯一**的地址解析来源：GET /apps/{id} 的只读展示字段 healthcheck_target
 // 与发布时的真实探测都调用 resolveHealthTarget，避免前后端/两条通道各写一套
