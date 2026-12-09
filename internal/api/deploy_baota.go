@@ -174,32 +174,30 @@ func (o *deployOrchestrator) runOneBaota(ctx context.Context, release *store.Rel
 		return
 	}
 
-	// 6) 健康检查（可选）：端口上取站点根/指定路径。
-	if hp := strings.TrimSpace(derefStr(app.HealthcheckPath)); hp == "" {
-		// 与 builtin 通道一致：跳过必须留痕（A4）。
-		logf("system", "跳过健康检查：未配置 healthcheck_path\n")
-	} else {
-		healthURL := fmt.Sprintf("http://%s:%d%s", srv.Host, port, normalizeHealthPath(hp))
-		logf("system", "--- [6/6] 健康检查 "+healthURL+" ---\n")
-		if err := waitHTTPHealthy(ctx, healthURL); err != nil {
-			reason := healthCheckReason(err)
-			logf("system", "健康检查失败: "+reason+"\n")
-			if backupOK {
-				if rbErr := client.Unzip(ctx, backupPath, sitePath); rbErr != nil {
-					logf("system", "回滚失败: "+rbErr.Error()+"\n")
-				} else {
-					logf("system", "已回滚到备份版本\n")
-				}
+	// 6) 健康检查（可选）：端口上取站点根/指定路径；探测位置与 builtin 通道一致。
+	switch res := o.runHealthCheck(ctx, app, run.ServerID, logf); res.Status {
+	case healthCheckFailed:
+		reason := res.Reason
+		logf("system", "健康检查失败: "+reason+"\n")
+		if backupOK {
+			if rbErr := client.Unzip(ctx, backupPath, sitePath); rbErr != nil {
+				logf("system", "回滚失败: "+rbErr.Error()+"\n")
+			} else {
+				logf("system", "已回滚到备份版本\n")
 			}
-			var hce *healthCheckError
-			if errors.As(err, &hce) && hce.isConnectionFailure() {
-				reason += healthCheckHint
-			}
-			// failed_step 统一用 deploy.StepHealthCheck（不用字面量 "healthcheck"）。
-			o.finishRun(ctx, run, store.ReleaseStatusFailed, -1, "部署后健康检查失败: "+reason, strPtrOrNil(deploy.StepHealthCheck), logf)
-			return
 		}
-		logf("system", "健康检查通过\n")
+		if res.ConnectionFailure {
+			reason += healthCheckHint
+		}
+		// failed_step 统一用 deploy.StepHealthCheck（不用字面量 "healthcheck"）。
+		o.finishRun(ctx, run, store.ReleaseStatusFailed, -1, "部署后健康检查失败: "+reason, strPtrOrNil(deploy.StepHealthCheck), logf)
+		return
+	case healthCheckNotExecuted:
+		// 探测无法执行不自动回滚（回滚解决不了缺 curl，还会破坏已成功的变更）。
+		logf("system", "健康检查未执行: "+res.Reason+"（不自动回滚）\n")
+		o.finishRun(ctx, run, store.ReleaseStatusFailed, -1,
+			"部署后健康检查未执行: "+res.Reason, strPtrOrNil(deploy.StepHealthCheck), logf)
+		return
 	}
 
 	msg := fmt.Sprintf("宝塔面板部署成功：站点 %s（%s）", siteName, sitePath)
@@ -344,7 +342,7 @@ func (e *healthCheckError) Error() string {
 func (e *healthCheckError) isConnectionFailure() bool { return e.StatusCode == 0 }
 
 // healthCheckHint 是连接失败时附带的排查提示（R4）。
-const healthCheckHint = "（若目标机是 agent 接入的内网地址，控制端可能直连不通：把 healthcheck_port 指向可达端口，或留空 healthcheck_path 跳过探测）"
+const healthCheckHint = "（若服务只监听 127.0.0.1 或内网地址，请把「探测位置」改为本机回环或自定义主机；探测位置=服务器地址时由控制端直连）"
 
 // healthCheckReason 把健康检查错误规整成 R4 文案（HTTP 码 / 连接失败）。
 func healthCheckReason(err error) string {
@@ -518,21 +516,14 @@ func (a *API) normalizeAppSitePatch(provider *string, siteName *string, sitePort
 }
 
 // healthTarget 解析应用的健康检查目标：端口优先 healthcheck_port，其次 site_port。
+//
+// 历史入口，只为预览提示保留；地址解析的**唯一实现**是 resolveHealthTarget。
 func healthTarget(app *store.App) (int, string) {
-	hpath := strings.TrimSpace(derefStr(app.HealthcheckPath))
-	if hpath == "" {
+	spec := resolveHealthTarget(app, "")
+	if !spec.Usable() {
 		return 0, ""
 	}
-	port := 0
-	if app.HealthcheckPort != nil && *app.HealthcheckPort > 0 {
-		port = *app.HealthcheckPort
-	} else if app.SitePort != nil && *app.SitePort > 0 {
-		port = *app.SitePort
-	}
-	if port <= 0 {
-		return 0, ""
-	}
-	return port, normalizeHealthPath(hpath)
+	return spec.Port, spec.Path
 }
 
 // buildPlanFor 按部署模式选择计划构造器：release（默认）或 inplace（接管既有目录）。

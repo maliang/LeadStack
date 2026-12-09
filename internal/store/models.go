@@ -323,6 +323,10 @@ type App struct {
 	SitePort        *int    `json:"site_port"`
 	SiteType        *string `json:"site_type"`
 	HealthcheckPath *string `json:"healthcheck_path"`
+	// 健康检查探测位置（迁移 0020）：server（默认）/ loopback / custom。
+	HealthcheckProbe string `json:"healthcheck_probe"`
+	// HealthcheckProbeHost 仅 custom 有效：主机名 / IPv4 / IPv6（IPv6 用方括号）。
+	HealthcheckProbeHost *string `json:"healthcheck_probe_host"`
 	// 部署 v2：接管既有目录、重启命令、首版初始化、环境变量、健康检查端口。
 	DeployMode      string  `json:"deploy_mode"`
 	TargetDir       *string `json:"target_dir"`
