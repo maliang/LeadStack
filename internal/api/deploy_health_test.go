@@ -27,7 +27,8 @@ type builtinFixture struct {
 	runID string
 }
 
-func newBuiltinFixture(t *testing.T, mut func(app *store.App)) *builtinFixture {
+// newBuiltinFixture 准备一次 builtin 发布；opts 可注入探测通道等替身。
+func newBuiltinFixture(t *testing.T, mut func(app *store.App), opts ...func(*DeployOrchestratorOptions)) *builtinFixture {
 	t.Helper()
 	env := newTestEnv(t)
 	ctx := context.Background()
@@ -73,9 +74,13 @@ func newBuiltinFixture(t *testing.T, mut func(app *store.App)) *builtinFixture {
 	}
 
 	runner := &fakePlanRunner{}
-	orch := newDeployOrchestrator(env.st, nil, DeployOrchestratorOptions{
+	orchOpts := DeployOrchestratorOptions{
 		Store: env.st, PlanRunner: runner, Logger: env.api.logger,
-	})
+	}
+	for _, fn := range opts {
+		fn(&orchOpts)
+	}
+	orch := newDeployOrchestrator(env.st, orchOpts.Runner, orchOpts)
 	if orch == nil {
 		t.Fatal("构造编排器失败")
 	}

@@ -88,6 +88,11 @@ type appPayload struct {
 	SitePort        *int    `json:"site_port"`
 	SiteType        *string `json:"site_type"`
 	HealthcheckPath *string `json:"healthcheck_path"`
+	// 健康检查探测位置（迁移 0021）：server / loopback / custom + custom 的主机。
+	HealthcheckProbe     string  `json:"healthcheck_probe"`
+	HealthcheckProbeHost *string `json:"healthcheck_probe_host"`
+	// HealthcheckTarget 是只读计算字段（生效探测地址），供界面直接展示。
+	HealthcheckTarget *healthcheckTargetPayload `json:"healthcheck_target"`
 
 	DeployMode            string  `json:"deploy_mode"`
 	TargetDir             *string `json:"target_dir"`
@@ -158,6 +163,8 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 		SitePort:              app.SitePort,
 		SiteType:              app.SiteType,
 		HealthcheckPath:       app.HealthcheckPath,
+		HealthcheckProbe:      normalizeHealthProbeMode(app.HealthcheckProbe),
+		HealthcheckProbeHost:  app.HealthcheckProbeHost,
 		DeployMode:            app.DeployMode,
 		TargetDir:             app.TargetDir,
 		RestartCmd:            app.RestartCmd,
@@ -187,7 +194,9 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 
 // newAppPayload 按调用者可见性构造应用表示（四个应用端点共用）。
 func (a *API) newAppPayload(r *http.Request, app store.App, releaseCount int) appPayload {
-	return visibleApp(app, a.appSensitiveVisible(r), releaseCount)
+	payload := visibleApp(app, a.appSensitiveVisible(r), releaseCount)
+	payload.HealthcheckTarget = a.healthcheckTargetOf(r.Context(), app)
+	return payload
 }
 
 // appServerTagsOrEmpty 保证对外输出是空切片而不是 nil（JSON 里恒为 []）。
@@ -457,6 +466,8 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		SitePort              *int   `json:"site_port"`
 		SiteType              string `json:"site_type"`
 		HealthcheckPath       string `json:"healthcheck_path"`
+		HealthcheckProbe      string `json:"healthcheck_probe"`
+		HealthcheckProbeHost  string `json:"healthcheck_probe_host"`
 		DeployMode            string `json:"deploy_mode"`
 		TargetDir             string `json:"target_dir"`
 		RestartCmd            string `json:"restart_cmd"`
@@ -526,6 +537,24 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		app.HealthcheckPort = nil
 	}
 	app.RollbackScript = dv2.RollbackScript
+	// 探测位置（迁移 0021）：不传就是默认 server。
+	probe, perr := normalizeProbePatch(strPtrOrNil(req.HealthcheckProbe))
+	if perr != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, perr.Error())
+		return
+	}
+	probeHost, herr := normalizeProbeHost(req.HealthcheckProbeHost)
+	if herr != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, herr.Error())
+		return
+	}
+	if probe == store.HealthProbeCustom && probeHost == "" {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument,
+			"选「自定义主机」时必须填写 healthcheck_probe_host（只填主机，端口由 healthcheck_port 决定，为空则用 site_port）")
+		return
+	}
+	app.HealthcheckProbe = probe
+	app.HealthcheckProbeHost = strPtrOrNil(probeHost)
 	app.DeployScript = strPtrOrNil(req.DeployScript)
 	app.DeployTemplateKind = strPtrOrNil(req.DeployTemplateKind)
 	app.DeployTemplateContent = strPtrOrNil(req.DeployTemplateContent)
@@ -599,7 +628,10 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		SiteType    *string `json:"site_type"`
 		// HealthcheckPath 与 HealthcheckPort 需要区分「缺键 / 显式 null / 有值」：
 		// 界面清空发的是显式 null，用 *string 会与「没传」混在一起（IDE-7）。
-		HealthcheckPath       patchString `json:"healthcheck_path"`
+		HealthcheckPath patchString `json:"healthcheck_path"`
+		// 探测位置（IDE-8）沿用同一套三态语义。
+		HealthcheckProbe      patchString `json:"healthcheck_probe"`
+		HealthcheckProbeHost  patchString `json:"healthcheck_probe_host"`
 		DeployMode            *string     `json:"deploy_mode"`
 		TargetDir             *string     `json:"target_dir"`
 		RestartCmd            *string     `json:"restart_cmd"`
@@ -620,12 +652,13 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == nil && req.Root == nil && req.Description == nil && req.Provider == nil &&
 		req.SiteName == nil && req.SitePort == nil && req.SiteType == nil && !req.HealthcheckPath.Set &&
+		!req.HealthcheckProbe.Set && !req.HealthcheckProbeHost.Set &&
 		req.DeployMode == nil && req.TargetDir == nil && req.RestartCmd == nil && req.InitScript == nil &&
 		req.EnvJSON == nil && req.KeepPaths == nil && !req.HealthcheckPort.Set && req.RollbackScript == nil &&
 		req.DeployScript == nil && req.DeployTemplateKind == nil && req.DeployTemplateContent == nil &&
 		req.ServerTags == nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument,
-			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path/server_tags 之一")
+			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path/healthcheck_probe/server_tags 之一")
 		return
 	}
 	if req.Name != nil {
@@ -665,6 +698,18 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 			providerPtr = &v
 		}
 		if err := a.st.UpdateAppSite(r.Context(), app.ID, providerPtr, site.SiteName, site.SiteType, site.HealthcheckPath, site.SitePort); err != nil {
+			a.writeStoreError(w, r, err)
+			return
+		}
+	}
+	// 探测位置（IDE-8）：缺键 = 不改；显式 null / 空串 = 回到默认 server；有值 = 设值。
+	if req.HealthcheckProbe.Set || req.HealthcheckProbeHost.Set {
+		probe, host, perr := resolveAppProbePatch(*app, req.HealthcheckProbe, req.HealthcheckProbeHost)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, codeInvalidArgument, perr.Error())
+			return
+		}
+		if err := a.st.UpdateAppProbe(r.Context(), app.ID, probe, host); err != nil {
 			a.writeStoreError(w, r, err)
 			return
 		}

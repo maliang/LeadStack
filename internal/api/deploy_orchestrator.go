@@ -36,11 +36,16 @@ type planRunner interface {
 var _ planRunner = (*deploy.Executor)(nil)
 
 type deployOrchestrator struct {
-	cipher         *credential.Cipher
-	artifactsDir   string
-	panelFactory   PanelClientFactory
-	st             *store.Store
-	exec           planRunner
+	cipher       *credential.Cipher
+	artifactsDir string
+	panelFactory PanelClientFactory
+	st           *store.Store
+	exec         planRunner
+	// runner 是目标机命令通道（SSH/agent），健康检查的 curl 探测复用它。
+	runner DeployRunner
+	// prober 是目标机 HTTP 探测通道（loopback / custom 探测位置）；为 nil 时这类探测
+	// 记为「探测未执行」并判失败，不自动回滚。
+	prober         healthProber
 	logger         *slog.Logger
 	maxConc        int
 	public         string
@@ -61,7 +66,8 @@ var _ DeployOrchestrator = (*deployOrchestrator)(nil)
 
 // DeployOrchestratorOptions 是构造编排器的入参。
 type DeployOrchestratorOptions struct {
-	Store       *store.Store
+	Store *store.Store
+	// Runner 是目标机命令通道：既用来执行发布计划，也用来在目标机上跑健康检查的 curl。
 	Runner      DeployRunner
 	Concurrency int
 	PublicURL   string
@@ -81,6 +87,11 @@ type DeployOrchestratorOptions struct {
 	// PlanBuilder / RollbackBuilder 可注入替身（测试用）；默认为 deploy.Build / deploy.Rollback。
 	PlanBuilder     func(tmpl deploy.Template, art deploy.Artifact, p deploy.BuildParams) (deploy.Plan, error)
 	RollbackBuilder func(p deploy.Plan) (deploy.Plan, error)
+	// ProbeDispatcher 是 agent 任务下发通道的探测能力（jobs.Dispatcher）；
+	// agent 接入的服务器用它在目标机上原生执行探测（目标机无需 curl）。
+	ProbeDispatcher healthProbeDispatcher
+	// HealthProber 可注入替身（测试用）；为 nil 时按 Runner + ProbeDispatcher 组装真实实现。
+	HealthProber healthProber
 }
 
 // NewDeployOrchestrator 创建发布编排器；依赖不足时返回 nil（创建发布仍可落库）。
@@ -158,7 +169,10 @@ func newDeployOrchestrator(st *store.Store, runner DeployRunner, opts DeployOrch
 	if exec == nil {
 		exec = deploy.NewExecutor(runner, deploy.ExecutorOptions{Concurrency: concurrency, Logger: logger})
 	}
-	_ = runner
+	prober := opts.HealthProber
+	if prober == nil && (runner != nil || opts.ProbeDispatcher != nil) {
+		prober = &deployHealthProber{st: st, agent: opts.ProbeDispatcher, runner: runner, logger: logger}
+	}
 	buildFn := opts.PlanBuilder
 	if buildFn == nil {
 		buildFn = deploy.Build
@@ -168,7 +182,7 @@ func newDeployOrchestrator(st *store.Store, runner DeployRunner, opts DeployOrch
 		rollbackFn = deploy.Rollback
 	}
 	return &deployOrchestrator{
-		st: st, exec: exec, logger: logger, maxConc: concurrency,
+		st: st, exec: exec, runner: runner, prober: prober, logger: logger, maxConc: concurrency,
 		public: strings.TrimSuffix(opts.PublicURL, "/"), publicResolver: opts.PublicURLResolver,
 		root:         opts.DeployRoot,
 		cipher:       opts.Cipher,
@@ -518,34 +532,22 @@ func (o *deployOrchestrator) runOne(ctx context.Context, release *store.Release,
 	}
 	// 部署后健康检查（builtin 通道；baota 通道在 runOneBaota 内部完成）。
 	if status == store.ReleaseStatusSuccess {
-		port, hpath := healthTarget(app)
-		// B-04：跳过健康检查不能静默，否则用户会误以为「配了端口就有保护」（A4）。
-		// healthTarget 在没有端口时会连 path 一起返回空，因此这里用配置本身判定「缺哪一项」。
-		if strings.TrimSpace(derefStr(app.HealthcheckPath)) == "" {
-			logf("system", "跳过健康检查：未配置 healthcheck_path\n")
-		} else if port <= 0 {
-			logf("system", "跳过健康检查：healthcheck_port 与 site_port 均未配置\n")
-		}
-		if hpath != "" && port > 0 {
-			srv, serr := o.st.GetServer(ctx, run.ServerID)
-			if serr != nil {
-				o.finishRun(ctx, run, store.ReleaseStatusFailed, -1, "读取服务器失败: "+serr.Error(), strPtrOrNil(deploy.StepHealthCheck), logf)
-				return
+		switch res := o.runHealthCheck(ctx, app, run.ServerID, logf); res.Status {
+		case healthCheckFailed:
+			reason := res.Reason
+			logf("system", "健康检查失败: "+reason+"\n")
+			o.rollbackAfterHealthFailure(ctx, run, plan, logf)
+			if res.ConnectionFailure {
+				reason += healthCheckHint
 			}
-			healthURL := fmt.Sprintf("http://%s:%d%s", srv.Host, port, hpath)
-			logf("system", "--- 健康检查 "+healthURL+" ---\n")
-			if herr := waitHTTPHealthy(ctx, healthURL); herr != nil {
-				reason := healthCheckReason(herr)
-				logf("system", "健康检查失败: "+reason+"\n")
-				o.rollbackAfterHealthFailure(ctx, run, plan, logf)
-				var hce *healthCheckError
-				if errors.As(herr, &hce) && hce.isConnectionFailure() {
-					reason += healthCheckHint
-				}
-				o.finishRun(ctx, run, store.ReleaseStatusFailed, -1, "部署后健康检查失败: "+reason, strPtrOrNil(deploy.StepHealthCheck), logf)
-				return
-			}
-			logf("system", "健康检查通过\n")
+			o.finishRun(ctx, run, store.ReleaseStatusFailed, -1, "部署后健康检查失败: "+reason, strPtrOrNil(deploy.StepHealthCheck), logf)
+			return
+		case healthCheckNotExecuted:
+			// 探测无法执行与「探测失败」不同：回滚解决不了缺 curl/通道不可用，还会破坏成功的变更。
+			logf("system", "探测未执行: "+res.Reason+"（健康检查判失败，不自动回滚）\n")
+			o.finishRun(ctx, run, store.ReleaseStatusFailed, -1,
+				"部署后健康检查未执行: "+res.Reason, strPtrOrNil(deploy.StepHealthCheck), logf)
+			return
 		}
 	}
 

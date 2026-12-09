@@ -256,6 +256,8 @@ func run() error {
 		Cipher:       cipher,
 		ArtifactsDir: cfg.ArtifactsDir(),
 		Logger:       logger,
+		// 目标机健康检查（探测位置 = 本机回环 / 自定义主机）：agent 接入用任务下发原生探测。
+		ProbeDispatcher: dispatcher,
 	})
 	if closer, ok := deployRunner.(interface{ Close() }); ok && closer != nil {
 		defer closer.Close()

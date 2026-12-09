@@ -1013,12 +1013,26 @@ type RunOutcome struct {
 | POST | `/releases/{id}/rollback` | 回滚（`{server_ids?}` 缺省全部成功的 run） |
 | POST | `/releases/{id}/cancel` | 取消仍在 pending/running 的 run |
 
-**`PATCH /apps/{id}` 的字段语义（三态）**：`healthcheck_path`、`healthcheck_port` 区分
-「缺键 / 显式 `null` / 有值」——缺键 = 不修改；显式 `null`（或空串 / 端口 `0`）→ 清空，
-库里落 `NULL`（不再写 `0`，读回是空而不是 `0`）；有值 = 设值。
-只改名称/描述等其他字段时健康检查配置保持不变。
+**`PATCH /apps/{id}` 的字段语义（三态）**：`healthcheck_path`、`healthcheck_port`、
+`healthcheck_probe`、`healthcheck_probe_host` 区分「缺键 / 显式 `null` / 有值」——
+缺键 = 不修改；显式 `null`（或空串 / 端口 `0`）→ 清空，库里落 `NULL`
+（`healthcheck_probe` 清空回到列默认值 `server`）；有值 = 设值。
+只改名称/描述等其他字段时健康检查配置保持不变（含探测位置）。
 `healthcheck_port` 的 `0 = 清除` 仅为兼容旧客户端保留，界面文案已改为「留空即清除」。
 其余字段仍是老语义（缺键 = 不改，空串 = 清空），不随本次变更。
+
+**应用详情/列表的只读计算字段 `healthcheck_target`**（`GET/POST/PATCH /apps` 同一形状）：
+
+```json
+"healthcheck_target": {"probe":"loopback","host":"127.0.0.1","port":8080,"path":"/healthz",
+                       "url":"http://127.0.0.1:8080/healthz","on_target":true}
+```
+
+- `url` 是**实际会请求的地址**，界面直接展示它，不要自己拼协议/端口（移植一次端口回退逻辑就多一次误判回滚）；
+- `on_target=true` 表示由目标机发出（`loopback` / `custom`），`false` 表示控制端直连（`server`）；
+- `server` 模式的 `host` 取自**最近一次发布**的目标服务器（应用本身不绑定服务器；
+  多台时取 `host` 字典序第一台；从未发布过 → `host`/`url` 为空串）；
+- 路径或端口缺失时 `url` 为空串（发布时会跳过探测并留痕）。
 
 **创建发布 body**：`{app_id,template_id,version,artifact_id,server_ids,concurrency?}`。
 **创建响应**：`{release:{...}, runs:[{server_id,status}]}` —— 立即返回，执行在后台异步进行（前端轮询进度）。
@@ -2003,7 +2017,7 @@ ALTER TABLE servers ADD COLUMN panel_credential_id TEXT; -- kind=baota 的凭据
 3 读取制品                      upload 走控制端存储 / url 走下载；校验 sha256；必须 PK zip
 4 ZipDir                       备份站点目录到 <站点>.backup-<ts>.zip（best-effort）
 5 SaveFileBody + Unzip         上传 /www/wwwroot/<site>-release-<id>.zip 并解压覆盖站点根
-6 健康检查                      可选，GET http://<host>:<port><healthcheck_path>，2xx/3xx 通过
+6 健康检查                      可选，2xx 通过（探测位置见 58.3：控制端直连 / 目标机 loopback / 目标机自定义主机）
 ```
 
 失败处理：
@@ -2092,11 +2106,41 @@ ALTER TABLE apps ADD COLUMN healthcheck_port INTEGER;-- 健康检查端口
 
 ### 58.3 健康检查（两条通道共用）
 
-- 配置：`healthcheck_path` + `healthcheck_port`（baota 通道缺省用 `site_port`）；
-- 执行：控制端在部署计划**全部成功之后**发 `GET http://<server.host>:<port><path>`，
-  2xx/3xx 通过，最多轮询 30 秒；
-- 失败：执行计划里的 `RollbackSteps`（release 模式切回上一版本；inplace 模式解回备份），
-  再把 run 标记为 `failed`、`failed_step=health-check`，message 里带探测错误。
+**探测位置（迁移 0021）**：
+
+```sql
+ALTER TABLE apps ADD COLUMN healthcheck_probe      TEXT NOT NULL DEFAULT 'server'; -- server | loopback | custom
+ALTER TABLE apps ADD COLUMN healthcheck_probe_host TEXT;  -- 仅 custom 有效：主机名 / IPv4 / 方括号 IPv6
+```
+
+- `server`（默认，迁移前行为）：`GET http://<server.host>:<port><path>`，由**控制端直连**
+  ——地址语义就是「控制端视角的服务器接入地址」；目标机访问自己的公网地址常被 hairpin NAT 挡住，
+  改到目标机会把正常发布判成失败；
+- `loopback`：在**目标机**上探测 `http://127.0.0.1:<port><path>`；
+- `custom`：在**目标机**上探测 `http://<healthcheck_probe_host>:<port><path>`；
+- 主机只填主机：协议（`://`）、路径（`/`）、查询串（`?`/`#`）、端口（`1.2.3.4:80`）、用户名（`@`）、
+  空白一律 400 并说明原因；IPv6 必须用方括号（`[fd00::10]`）；
+- 端口：`healthcheck_port`，为空回退 `site_port`；两者都空 → 跳过探测并留痕；
+- 地址解析收敛在 `resolveHealthTarget`（`internal/api/deploy_health_target.go`），
+  API 展示与探测执行共用同一份结果。
+
+**目标机探测通道**（`loopback` / `custom`）：
+
+| 服务器接入方式 | 实现 |
+|---|---|
+| agent | `jobs.Dispatcher.Probe`（`protocol.ProbeRequest{Kind:"http"}`，agent 本机原生执行，目标机**不需要 curl**） |
+| 纯 SSH | `curl -s -o /dev/null -w '%{http_code}' -m 5 <url>`（显式清空 `http_proxy` 等变量） |
+| 宝塔站点 | 通道本身只有面板 API（没有独立 SSH 客户端），按该服务器的接入方式走上面两条 |
+
+**结果语义**：
+
+- 2xx → 通过；3xx/4xx → 立即判不健康；5xx / 连接失败 / 超时 → 1s 间隔重试到 30s 预算；
+- 探测失败 → 执行计划里的 `RollbackSteps`（release 模式切回上一版本；inplace 模式解回备份；
+  baota 通道解回备份 zip），run 标记 `failed`、`failed_step=health-check`；
+- 探测**无法执行**（通道未装配、agent 不可达、目标机无 `curl`）→ 日志写明
+  「健康检查未执行: <原因>（不自动回滚）」，run 标记 `failed` 但**不执行回滚**
+  （回滚解决不了缺 curl，还会破坏已经成功的变更）；
+- 发布日志写探测位置：`--- 健康检查（目标机 127.0.0.1）http://127.0.0.1:8080/healthz ---`。
 
 ### 58.4 接管向导（发现 + 一键接管）
 
@@ -2164,7 +2208,7 @@ ALTER TABLE apps ADD COLUMN rollback_script TEXT; -- 可选回滚脚本（迁移
 | `deploy_mode` | `script`；模板必须是 **binary**，模板内容即更新脚本（发布时冻结快照，改模板不影响已发布记录） |
 | `target_dir` | 脚本工作目录（绝对路径；为空回落到 `root`）；脚本会被 `cd` 到这里执行 |
 | `rollback_script` | 发布脚本失败或健康检查不通过时执行（≤64KB） |
-| `healthcheck_path` + `healthcheck_port` | 脚本跑完后控制端发 HTTP 探测，失败 → 执行回滚脚本并标 `health-check` |
+| `healthcheck_path` + `healthcheck_port` | 脚本跑完后发 HTTP 探测（位置见 58.3），失败 → 执行回滚脚本并标 `health-check` |
 | 制品 | **可省略**；填了也不会被使用（脚本自己负责取代码） |
 | `keep_paths` / `restart_cmd` | 不适用（脚本里自己做），UI 会隐藏 |
 
@@ -2354,7 +2398,8 @@ agent 是**出向客户端**：它主动拨控制端的 `/agent/ws`（`internal/
 
 - 检测项 `tcp/http/ping` 默认由**控制端直连**目标，目标在 NAT 后探不到 → 用 63.2 的 agent 代检；
 - `process/script` 本来就在目标机执行，不受影响；
-- 部署健康检查由控制端发 HTTP（`healthcheck_port` 留空则跳过）；
+- 部署健康检查：`healthcheck_probe=server`（默认）由控制端直连；
+  `loopback` / `custom` 在目标机执行（agent 原生探测或 SSH `curl`），`healthcheck_port` 留空则跳过；
 - 目标机完全不能出网：agent 与 SSH 都不可用。
 
 ### 63.2 agent 代检（`probe_via=agent`）
