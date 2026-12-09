@@ -1,5 +1,10 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
-import { api, type CreateReleasePayload, type Release } from '@/lib/api'
+import {
+  api,
+  type CreateReleasePayload,
+  type Release,
+  type ReleaseEmptyReason,
+} from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
 import { releaseIsActive } from '@/lib/deploy-domain'
 import { t } from '@/i18n'
@@ -30,6 +35,12 @@ export interface ReleasesApi {
   live: Ref<boolean>
   /** 自动刷新失败的信息；成功一轮后自动清空。 */
   pollError: Ref<string | null>
+  /**
+   * 空列表的归因（后端空集语义）：null = 无特殊语义，页面的默认空态文案适用；
+   * `scope_empty` = 授权范围内没有任何服务器，`scope_no_match` = 范围里没有发布。
+   * 只影响空态文案，不影响三态与轮询。
+   */
+  emptyReason: Ref<ReleaseEmptyReason | null>
   /** 立即补一轮（失败重试入口）。 */
   kick: () => void
 }
@@ -40,6 +51,7 @@ export function useReleases(
   const enabled = options.enabled ?? (() => true)
   const limit = options.limit ?? 200
   const releases = ref<Release[]>([])
+  const emptyReason = ref<ReleaseEmptyReason | null>(null)
   const state = ref<DeployLoadState>('idle')
   const error = ref<string | null>(null)
   const loaded = ref(false)
@@ -56,7 +68,10 @@ export function useReleases(
     error.value = null
     inflight = (async () => {
       try {
-        releases.value = await api.releases({ limit })
+        const listing = await api.releaseListing({ limit })
+        releases.value = listing.releases
+        // 只在列表为空时保留归因：有数据时它没有意义，留着会让下次渲染误用旧原因。
+        emptyReason.value = listing.releases.length === 0 ? listing.emptyReason : null
         state.value = 'ready'
         loaded.value = true
       } catch (caught) {
@@ -116,6 +131,7 @@ export function useReleases(
 
   return {
     releases,
+    emptyReason,
     state,
     error,
     loaded,

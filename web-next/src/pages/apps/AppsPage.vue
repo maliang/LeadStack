@@ -7,6 +7,7 @@ import QuickReleaseDialog from '@/components/deploy/QuickReleaseDialog.vue'
 import ConfirmDialog from '@/components/deploy/ConfirmDialog.vue'
 import { useApps } from '@/composables/useApps'
 import { useCan } from '@/composables/useCan'
+import { useServerTagOptions } from '@/composables/useServerTagOptions'
 import { useI18n } from '@/i18n'
 import type { AppItem, CreateAppPayload, Release } from '@/lib/api'
 import { appScenario, appScenarioLabelKey, filterApps, releaseStatusLabelKey, releaseStatusTone } from '@/lib/deploy-domain'
@@ -36,6 +37,23 @@ const keyword = ref('')
 const visibleApps = computed(() => filterApps(apps.value, keyword.value))
 const loading = computed(() => state.value === 'loading')
 
+/**
+ * 应用表单的「服务器标签」候选：本页是数据 owner，打开表单时按需拉一次（不轮询）。
+ * 拉不到时表单会自己露出错误块与重试，不会把已有绑定静默清空。
+ */
+const {
+  tags: tagOptionList,
+  loading: tagOptionsLoading,
+  loaded: tagOptionsLoaded,
+  error: tagOptionsError,
+  refresh: refreshTagOptions,
+} = useServerTagOptions()
+
+function ensureTagOptions(): void {
+  if (tagOptionsLoaded.value || tagOptionsLoading.value) return
+  void refreshTagOptions()
+}
+
 const dialog = ref<'create' | 'edit' | null>(null)
 const editing = ref<AppItem | null>(null)
 const deleting = ref<AppItem | null>(null)
@@ -48,6 +66,7 @@ function openCreate(): void {
   clearWriteError()
   editing.value = null
   dialog.value = 'create'
+  ensureTagOptions()
 }
 
 function openQuickRelease(app: AppItem): void {
@@ -63,6 +82,7 @@ function openEdit(app: AppItem): void {
   clearWriteError()
   editing.value = app
   dialog.value = 'edit'
+  ensureTagOptions()
 }
 
 function openDelete(app: AppItem): void {
@@ -256,7 +276,11 @@ const deleteDetails = computed(() => {
       :app="editing"
       :busy="writeBusy"
       :error="writeError"
+      :tag-options="tagOptionList"
+      :tag-options-loading="tagOptionsLoading"
+      :tag-options-error="tagOptionsError"
       @submit="submitApp"
+      @retry-tags="refreshTagOptions"
       @close="dialog = null"
     />
     <QuickReleaseDialog

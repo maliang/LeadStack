@@ -1,4 +1,4 @@
-import type { AppItem, CreateAppPayload, HealthcheckProbe, Release, ReleaseStatus } from './api'
+import type { AppItem, CreateAppPayload, HealthcheckProbe, Release, ReleaseStatus, Server } from './api'
 
 /**
  * 发布域纯函数：筛选、状态映射、表单校验。
@@ -16,6 +16,8 @@ export interface AppFormValues {
   slug: string
   root: string
   description: string
+  /** 服务器标签（只从现有服务器标签里选，不自由输入；空 = 未绑定） */
+  serverTags: string[]
   scenario: AppScenario
   deployMode: string
   healthcheckPath: string
@@ -69,6 +71,7 @@ export function emptyAppForm(): AppFormValues {
     deployScript: '',
     deployTemplateKind: 'binary',
     deployTemplateContent: '',
+    serverTags: [],
     siteName: '',
     sitePort: '',
     siteType: 'static',
@@ -114,6 +117,7 @@ export function appFormFromItem(app: AppItem): AppFormValues {
     deployScript: app.deploy_script ?? '',
     deployTemplateKind: (app.deploy_template_kind as 'binary' | 'compose' | 'systemd') || 'binary',
     deployTemplateContent: app.deploy_template_content ?? '',
+    serverTags: [...(app.server_tags ?? [])],
     siteName: app.site_name ?? '',
     sitePort: app.site_port === null ? '' : String(app.site_port),
     siteType: (app.site_type as 'static' | 'php') || 'static',
@@ -220,6 +224,8 @@ export function appPayloadFromForm(values: AppFormValues): CreateAppPayload {
       ? { healthcheck_probe_host: values.healthcheckProbeHost.trim() }
       : {}),
     env_json: values.envJson.trim() || null,
+    // 总是携带完整数组（所见即所存）：PATCH 缺键等于「不改」，会让界面上的改动静默丢失。
+    server_tags: [...values.serverTags],
   }
   if (values.scenario === 'command') {
     return {
@@ -484,4 +490,108 @@ export function releasePayloadFromForm(values: ReleaseFormValues): {
     canary_count: Number(values.canaryCount),
     hold_seconds: Number(values.holdMinutes) * 60,
   }
+}
+
+/* ------------------------------ 应用标签 / 发布目标 ------------------------------ */
+
+/** 应用可绑定的标签数量上限（与后端 normalizeAppServerTags 一致）。 */
+export const APP_SERVER_TAGS_MAX = 20
+
+/** 单个标签的长度上限（与后端一致，仅做「达上限禁用 + 计数」提示）。 */
+export const APP_SERVER_TAG_LENGTH_MAX = 40
+
+/** 阻断块 id：提交/预览按钮 disabled 时用 aria-describedby 指向它。 */
+export const RELEASE_TARGETS_BLOCKED_ID = 'release-targets-blocked'
+
+/** 目标服务器区的状态机取值（顺序即判据顺序）。 */
+export type ReleaseTargetState =
+  | 'no-app'
+  | 'loading'
+  | 'load-failed'
+  | 'no-servers'
+  | 'unbound'
+  | 'no-match'
+  | 'matched'
+
+export interface ReleaseTargets {
+  state: ReleaseTargetState
+  /** 应用绑定的标签（已去空去重） */
+  tags: string[]
+  /** M：当前账号授权范围内的全部服务器数 */
+  total: number
+  /** 可选（命中）服务器；unbound 态等于全部服务器 */
+  available: Server[]
+  /** N：命中数 */
+  hitCount: number
+  /** 是否阻断提交与预览 */
+  blocked: boolean
+  /** 阻断原因块的 id（非阻断态为 null） */
+  blockedId: string | null
+}
+
+/** 单台服务器是否命中应用标签：多标签 OR，未绑定标签一律命中。 */
+export function matchesAppServerTags(server: Pick<Server, 'tags'>, tags: readonly string[]): boolean {
+  if (tags.length === 0) return true
+  return server.tags.some((tag) => tags.includes(tag))
+}
+
+/** 按应用标签筛出可选目标（OR 语义）。 */
+export function releaseTargetServers(servers: readonly Server[], tags: readonly string[]): Server[] {
+  return servers.filter((server) => matchesAppServerTags(server, tags))
+}
+
+export interface ReleaseTargetsInput {
+  /** 已选应用 id；空串 = 还没选应用 */
+  appId: string
+  /** 已选应用的 server_tags；字段缺失按未绑定处理 */
+  appServerTags?: readonly string[] | null
+  /** 当前账号授权范围内的全部服务器（M） */
+  servers: readonly Server[]
+  /** 选项加载中：先于一切空态判断，避免把「还没加载」误读成「没有可用服务器」 */
+  optionsLoading?: boolean
+  /** 选项加载失败 */
+  optionsFailed?: boolean
+}
+
+/**
+ * 发布弹窗目标区的三态判定（唯一口径，两个入口共用本函数）：
+ *
+ * no-app → loading → load-failed → no-servers(M=0) → unbound → no-match → matched
+ *
+ * `M === 0` 必须早于 unbound/no-match：受限账号看到的应是「授权范围内没有服务器」，
+ * 而不是被误导去改标签。
+ */
+export function resolveReleaseTargets(input: ReleaseTargetsInput): ReleaseTargets {
+  const tags = [...new Set((input.appServerTags ?? []).filter((tag) => tag.trim() !== ''))]
+  const servers = input.servers
+  const total = servers.length
+  const available = releaseTargetServers(servers, tags)
+  const base = { tags, total, available, hitCount: available.length }
+  const blocking = (state: ReleaseTargetState): ReleaseTargets => ({
+    ...base,
+    state,
+    blocked: true,
+    blockedId: RELEASE_TARGETS_BLOCKED_ID,
+  })
+
+  if (input.appId.trim() === '') return { ...base, state: 'no-app', blocked: false, blockedId: null }
+  if (input.optionsLoading) return { ...base, state: 'loading', blocked: true, blockedId: null }
+  if (input.optionsFailed) return blocking('load-failed')
+  if (total === 0) return blocking('no-servers')
+  if (tags.length === 0) return { ...base, state: 'unbound', blocked: false, blockedId: null }
+  if (available.length === 0) return blocking('no-match')
+  return { ...base, state: 'matched', blocked: false, blockedId: null }
+}
+
+/**
+ * 切换应用后收敛已勾选目标：只保留新应用仍可选中的服务器。
+ * 返回值里带上被清掉的台数，供界面给一次性提示（不能带着隐性越界目标提交）。
+ */
+export function reconcileReleaseTargetIds(
+  serverIds: readonly string[],
+  available: readonly Server[],
+): { ids: string[]; removed: number } {
+  const allowed = new Set(available.map((server) => server.id))
+  const ids = serverIds.filter((id) => allowed.has(id))
+  return { ids, removed: serverIds.length - ids.length }
 }

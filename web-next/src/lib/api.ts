@@ -969,6 +969,11 @@ export interface AppItem {
   /** 后端可能聚合出的统计；缺失时前端用 releases 列表本地折算 */
   release_count: number
   server_count: number
+  /**
+   * 应用绑定的服务器标签（迁移 0020）：多标签为 OR，目标服务器持任一标签即匹配。
+   * 空数组 = 未绑定，发布范围为全部服务器；字段缺失一律按空数组处理。
+   */
+  server_tags: string[]
   last_release: Release | null
 }
 
@@ -1078,6 +1083,11 @@ export interface CreateAppPayload {
    * 与后端「切走不删、只忽略」的语义一致。
    */
   healthcheck_probe_host?: string | null
+  /**
+   * 服务器标签。PATCH 三态：缺键 = 不改；[] = 清空；非空 = 整体覆盖。
+   * 表单总是带上完整数组（所见即所存），避免「先保存后静默丢标签」。
+   */
+  server_tags?: string[]
 }
 
 export interface CreateTemplatePayload {
@@ -1190,6 +1200,23 @@ export interface ReleaseFilters {
   app_id?: string
   status?: ReleaseStatus | ''
   limit?: number
+}
+
+/**
+ * 发布列表空集原因（后端只在「受限范围 + 空列表」时于响应顶层下发）。
+ *
+ * - `scope_empty`：当前账号的授权范围内一台服务器都没有；
+ * - `scope_no_match`：授权范围内有服务器，但没有发布以它们为目标。
+ *
+ * 目的是把这两种情况与「全局账号确实还没发过版本」区分开，让页面给出带解释的空态，
+ * 而不是一片空白（否则用户会去反复检查权限配置）。
+ */
+export type ReleaseEmptyReason = 'scope_empty' | 'scope_no_match'
+
+export interface ReleaseListing {
+  releases: Release[]
+  /** null = 无特殊语义（全局范围无记录，或调用方自带筛选条件）。 */
+  emptyReason: ReleaseEmptyReason | null
 }
 
 
@@ -1826,6 +1853,38 @@ function extractList(input: unknown, keys: string[]): unknown[] {
   return []
 }
 
+/**
+ * GET /releases 的唯一实现：`releases()` 只要数组，`releaseListing()` 还要空集原因。
+ *
+ * 用 rawPayload 是为了拿到与 `data` 同级的 `empty_reason`——`request()` 默认只
+ * 解包 `data`，会把归因字段丢掉。形状兼容：不传 limit 时后端仍是 `{data:[...]}`，
+ * 传 limit 时是 `{data:[...],page:{...}}`，两种情况都能读。
+ */
+function fetchReleaseListing(filters: ReleaseFilters): Promise<ReleaseListing> {
+  const params = new URLSearchParams()
+  if (filters.app_id) params.set('app_id', filters.app_id)
+  if (filters.status) params.set('status', filters.status)
+  if (filters.limit) params.set('limit', String(filters.limit))
+  const suffix = params.toString() ? `?${params.toString()}` : ''
+  return request<unknown>(`/releases${suffix}`, { rawPayload: true }).then((raw) => {
+    const record = toRecord(raw)
+    const reason = record?.empty_reason
+    const data = record?.data
+    const items = Array.isArray(raw)
+      ? raw
+      : Array.isArray(data)
+        ? data
+        : extractList(raw, ['releases', 'items'])
+    return {
+      releases: items.map(normalizeRelease),
+      emptyReason:
+        reason === 'scope_empty' || reason === 'scope_no_match'
+          ? (reason as ReleaseEmptyReason)
+          : null,
+    }
+  })
+}
+
 function normalizeParams(value: unknown): CheckParams {
   if (typeof value === 'string' && value.trim() !== '') {
     try {
@@ -2229,6 +2288,10 @@ export function normalizeApp(input: unknown): AppItem {
     redacted: raw.redacted === true,
     release_count: toNumber(raw.release_count ?? raw.releases_count) ?? 0,
     server_count: toNumber(raw.server_count ?? raw.target_count) ?? 0,
+    // 字段缺失/为 null 一律按「未绑定」处理；不能把 null 传给 .length
+    server_tags: Array.isArray(raw.server_tags)
+      ? raw.server_tags.filter((tag): tag is string => typeof tag === 'string' && tag !== '')
+      : [],
     last_release: lastRelease,
   }
 }
@@ -3768,14 +3831,17 @@ export const api = {
   },
 
   releases(filters: ReleaseFilters = {}): Promise<Release[]> {
-    const params = new URLSearchParams()
-    if (filters.app_id) params.set('app_id', filters.app_id)
-    if (filters.status) params.set('status', filters.status)
-    if (filters.limit) params.set('limit', String(filters.limit))
-    const suffix = params.toString() ? `?${params.toString()}` : ''
-    return request<unknown>(`/releases${suffix}`).then((raw) =>
-      extractList(raw, ['releases', 'items']).map(normalizeRelease),
-    )
+    return fetchReleaseListing(filters).then((listing) => listing.releases)
+  },
+
+  /**
+   * GET /releases —— 与 `releases()` 同源，额外带出空集原因（`empty_reason`）。
+   *
+   * 后端在空列表且能归因时于响应顶层附加该字段；`request()` 默认只解包 `data`，
+   * 会把同级的 `empty_reason` 丢掉，所以这里必须走 rawPayload 自己取。
+   */
+  releaseListing(filters: ReleaseFilters = {}): Promise<ReleaseListing> {
+    return fetchReleaseListing(filters)
   },
 
   /** POST /releases/preview —— 只读发布计划预览 */

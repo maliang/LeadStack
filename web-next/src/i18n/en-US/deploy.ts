@@ -183,6 +183,12 @@ const deploy: Record<string, string> = {
   'releases.createdAt': 'Created',
   'releases.description': 'Release history across apps. Open a row for per-server progress and logs.',
   'releases.emptyDescription': 'Create an app and publish a version from Apps.',
+  'releases.emptyScopeEmptyText':
+    'Your role does not include any servers, so no releases can be shown. Check your permissions, or ask an administrator to add you to a group or grant server access.',
+  'releases.emptyScopeEmptyTitle': 'No servers in your scope yet',
+  'releases.emptyScopeNoMatchText':
+    'Releases are shown for the servers you are authorized to access; none of them has been released yet.',
+  'releases.emptyScopeNoMatchTitle': 'No releases in your scope yet',
   'releases.emptyTitle': 'No releases yet',
   'releases.newRelease': 'New release',
   'releases.progress': 'Progress (ok/failed/active)',
@@ -318,6 +324,15 @@ const deploy: Record<string, string> = {
   'apps.healthTargetShort': 'Probe {url}',
   'apps.form.envJson': 'Environment variables (JSON)',
   'apps.form.invalid': 'Fix the errors in the form first',
+  'apps.form.serverTags': 'Server tags',
+  'apps.form.serverTagsHint':
+    'Only tags already used on servers can be selected. Multiple tags match if any one matches. Leaving this empty targets all servers.',
+  'apps.form.serverTagsCount': '{count} of {max} selected',
+  'apps.form.serverTagsMax': 'Select at most {max} tags.',
+  'apps.form.serverTagsEmpty': 'No server tags exist yet. Tag your servers on the Servers page first.',
+  'apps.form.serverTagsEmptyAction': 'Go to Servers',
+  'apps.form.serverTagsLoadFailed':
+    'Failed to load the tag list. Saving is disabled so bound tags are not wiped.',
   'apps.form.nameRequired': 'Enter an app name',
   'apps.form.nameTooLong': 'App name must be at most 64 characters',
   'apps.form.slugRequired': 'Enter a slug',
@@ -336,6 +351,24 @@ const deploy: Record<string, string> = {
   'apps.releaseForm.artifactUploadHint': 'Or upload the artifact file directly; artifact_id is filled automatically.',
   'apps.releaseForm.artifactHint': 'Leave empty to use the template default.',
   'apps.releaseForm.targets': 'Target servers',
+  'apps.releaseForm.targetsTagHint': 'Only servers carrying any of these tags are listed: {tags}',
+  'apps.releaseForm.targetsTagSeparator': ', ',
+  'apps.releaseForm.targetsCount': 'Available {available} / Total {total}',
+  'apps.releaseForm.targetsCountHint':
+    "Available = servers carrying the app's tags. Total = all servers within your authorized scope.",
+  'apps.releaseForm.targetsTotalOnly': 'Total {total}',
+  'apps.releaseForm.targetsUnboundTitle': 'No tags bound — the release targets all servers',
+  'apps.releaseForm.targetsUnboundText':
+    'Bind server tags in the app settings. Once bound, only matching servers are listed as targets.',
+  'apps.releaseForm.targetsNoMatchTitle': 'No servers available under these tags',
+  'apps.releaseForm.targetsNoMatchText':
+    "No server currently carries the app's tags ({tags}). Tag the servers first, or adjust the tags in the app settings. A release cannot be submitted for now.",
+  'apps.releaseForm.targetsNoServersTitle': 'No servers available',
+  'apps.releaseForm.targetsNoServersText':
+    'There are no servers in your authorized scope, so a release cannot be started. Ask an administrator to grant server access.',
+  'apps.releaseForm.targetsPickApp': 'Choose an app first, then pick target servers.',
+  'apps.releaseForm.targetsCleared': "{count} servers that do not match the new app's tags were deselected.",
+  'apps.releaseForm.targetsLoadFailedTitle': 'Failed to load target servers',
   'apps.releaseForm.appRequired': 'Choose an app',
   'apps.releaseForm.versionRequired': 'Enter a version',
   'apps.releaseForm.versionInvalid': 'Version format such as 1.2.3 or 1.2.3-rc.1',
@@ -370,6 +403,9 @@ const deploy: Record<string, string> = {
   'appDetail.rollbackObject': 'App: {name}',
   'appDetail.rollbackSource': 'Rollback target: {version}',
   'appDetail.rollbackServers': 'Affects {count} servers',
+  'appDetail.serverTagsUnbound': 'Not bound (releases target all servers)',
+  'appDetail.serverTagsNoServers': 'No servers',
+  'appDetail.serverTagsUnknown': 'Could not verify tag matches',
   'appDetail.releaseNew': 'Release a new version',
   'releases.status.pending': 'Queued',
   'releases.status.running': 'Deploying',

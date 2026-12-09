@@ -22,23 +22,37 @@ const templates = ref<DeployTemplate[]>([])
 const servers = ref<Server[]>([])
 const busy = ref(false)
 const optionsLoading = ref(false)
+const optionsLoaded = ref(false)
+const optionsFailed = ref(false)
 const error = ref<string | null>(null)
+
+/**
+ * 拉发布选项（模板 + 服务器）。失败时把 optionsFailed 置位，让发布弹窗进入
+ * 「目标服务器列表加载失败 + 重试」态，而不是把空列表误判成「没有可用服务器」。
+ */
+async function loadOptions(): Promise<void> {
+  if (optionsLoading.value) return
+  error.value = null
+  optionsFailed.value = false
+  optionsLoading.value = true
+  try {
+    const [nextTemplates, nextServers] = await Promise.all([api.templates(), api.servers()])
+    templates.value = nextTemplates
+    servers.value = nextServers
+  } catch (caught) {
+    optionsFailed.value = true
+    error.value = errorMessage(caught, t('apps.releaseForm.optionsFailed'))
+  } finally {
+    optionsLoading.value = false
+    optionsLoaded.value = true
+  }
+}
 
 watch(
   () => props.open,
-  async (open) => {
+  (open) => {
     if (!open) return
-    error.value = null
-    optionsLoading.value = true
-    try {
-      const [nextTemplates, nextServers] = await Promise.all([api.templates(), api.servers()])
-      templates.value = nextTemplates
-      servers.value = nextServers
-    } catch (caught) {
-      error.value = errorMessage(caught, t('apps.releaseForm.optionsFailed'))
-    } finally {
-      optionsLoading.value = false
-    }
+    void loadOptions()
   },
 )
 
@@ -65,9 +79,13 @@ async function submit(payload: CreateReleasePayload): Promise<void> {
     :templates="templates"
     :servers="servers"
     :initial-app-id="initialAppId"
-    :busy="busy || optionsLoading"
+    :busy="busy"
     :error="error"
+    :options-loading="optionsLoading"
+    :options-loaded="optionsLoaded"
+    :options-failed="optionsFailed"
     @submit="submit"
+    @retry-options="loadOptions"
     @close="emit('close')"
   />
 </template>

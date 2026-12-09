@@ -37,6 +37,7 @@ const canWrite = computed(() => can('deploy.write'))
 
 const {
   releases,
+  emptyReason,
   state,
   error,
   loaded,
@@ -58,6 +59,31 @@ const keyword = ref('')
 const statusFilter = ref('')
 const appFilter = ref('')
 const loading = computed(() => state.value === 'loading')
+
+/**
+ * 空态文案按后端的空集归因切换（GET /releases 的 empty_reason）。
+ *
+ * 默认文案是「还没有发布记录，去发一个」——对受限范围用户是错的引导：他可能连
+ * 授权服务器都没有，既发不了也看不到，只会去反复检查权限配置。
+ */
+const emptyCopy = computed(() => {
+  switch (emptyReason.value) {
+    case 'scope_empty':
+      return {
+        title: 'releases.emptyScopeEmptyTitle',
+        text: 'releases.emptyScopeEmptyText',
+      }
+    case 'scope_no_match':
+      return {
+        title: 'releases.emptyScopeNoMatchTitle',
+        text: 'releases.emptyScopeNoMatchText',
+      }
+    default:
+      return { title: 'releases.emptyTitle', text: 'releases.emptyDescription' }
+  }
+})
+/** 范围为空时用户没有可发布目标，不展示「发起发布」按钮（避免点开才发现没服务器）。 */
+const canCreateFromEmpty = computed(() => canWrite.value && emptyReason.value !== 'scope_empty')
 
 const visible = computed(() =>
   filterReleases(releases.value, {
@@ -94,20 +120,34 @@ const dialogOpen = ref(false)
 const templateOptions = ref<DeployTemplate[]>([])
 const serverOptions = ref<Server[]>([])
 const optionsError = ref<string | null>(null)
+const optionsLoading = ref(false)
+const optionsLoaded = ref(false)
+const optionsFailed = ref(false)
 const notice = ref('')
 
-
-async function openDialog(): Promise<void> {
+/** 发布选项加载（模板 + 服务器）。失败时让弹窗进入可重试的加载失败态。 */
+async function loadDialogOptions(): Promise<void> {
+  if (optionsLoading.value) return
   clearWriteError()
   optionsError.value = null
-  dialogOpen.value = true
+  optionsFailed.value = false
+  optionsLoading.value = true
   try {
     const [templates, servers] = await Promise.all([api.templates(), api.servers()])
     templateOptions.value = templates
     serverOptions.value = servers
   } catch (caught) {
+    optionsFailed.value = true
     optionsError.value = errorMessage(caught, t('apps.releaseForm.optionsFailed'))
+  } finally {
+    optionsLoading.value = false
+    optionsLoaded.value = true
   }
+}
+
+async function openDialog(): Promise<void> {
+  dialogOpen.value = true
+  await loadDialogOptions()
 }
 
 async function submitRelease(payload: Parameters<typeof create>[0]): Promise<void> {
@@ -230,9 +270,9 @@ function resetFilters(): void {
     </div>
 
     <div v-else-if="releases.length === 0" class="ls-empty">
-      <p class="ls-empty__title">{{ t('releases.emptyTitle') }}</p>
-      <p class="ls-empty__text">{{ t('releases.emptyDescription') }}</p>
-      <button v-if="canWrite" type="button" class="ls-btn ls-btn--primary" @click="openDialog">
+      <p class="ls-empty__title">{{ t(emptyCopy.title) }}</p>
+      <p class="ls-empty__text">{{ t(emptyCopy.text) }}</p>
+      <button v-if="canCreateFromEmpty" type="button" class="ls-btn ls-btn--primary" @click="openDialog">
         {{ t('releases.newRelease') }}
       </button>
     </div>
@@ -298,7 +338,11 @@ function resetFilters(): void {
       :initial-app-id="typeof route.query.app === 'string' ? route.query.app : ''"
       :busy="writeBusy"
       :error="writeError"
+      :options-loading="optionsLoading"
+      :options-loaded="optionsLoaded"
+      :options-failed="optionsFailed"
       @submit="submitRelease"
+      @retry-options="loadDialogOptions"
       @close="dialogOpen = false"
     />
   </section>

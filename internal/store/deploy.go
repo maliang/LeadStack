@@ -19,8 +19,9 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO apps (id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
 		                   deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script,
-		                   deploy_script, deploy_template_kind, deploy_template_content, server_tags)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                   deploy_script, deploy_template_kind, deploy_template_content, server_tags,
+		                   healthcheck_probe, healthcheck_probe_host)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		app.ID, app.Name, app.Slug, nullableStr(app.Root), nullableStr(app.Description), app.CreatedAt,
 		defaultProvider(app.Provider), nullableStr(app.SiteName), nullableIntFromPtr(app.SitePort),
 		nullableStr(app.SiteType), nullableStr(app.HealthcheckPath),
@@ -28,7 +29,8 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 		nullableStr(app.InitScript), nullableStr(app.EnvJSON), nullableStr(app.KeepPaths),
 		nullableIntFromPtr(app.HealthcheckPort), nullableStr(app.RollbackScript),
 		nullableStr(app.DeployScript), nullableStr(app.DeployTemplateKind), nullableStr(app.DeployTemplateContent),
-		encodeTagsJSON(app.ServerTags))
+		encodeTagsJSON(app.ServerTags),
+		defaultHealthProbe(app.HealthcheckProbe), nullableStr(app.HealthcheckProbeHost))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("应用 %s 已存在（slug 必须唯一）: %w", app.Slug, ErrConflict)
@@ -38,25 +40,29 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 	return nil
 }
 
+// appColumns 是应用查询的列清单，**顺序与 scanApp 的扫描顺序严格一致**。
+//
+// 收敛成一份而不是三个查询各写一遍：加列时只改这里，避免「列表改了、详情忘了」。
+const appColumns = `id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
+	deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script, deploy_script, deploy_template_kind, deploy_template_content,
+	server_tags, healthcheck_probe, healthcheck_probe_host`
+
 // GetApp 按 ID 查询应用。
 func (s *Store) GetApp(ctx context.Context, id string) (*App, error) {
 	return scanApp(s.db.QueryRowContext(ctx,
-		`SELECT id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
-		deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script, deploy_script, deploy_template_kind, deploy_template_content, server_tags FROM apps WHERE id = ?`, id))
+		`SELECT `+appColumns+` FROM apps WHERE id = ?`, id))
 }
 
 // GetAppBySlug 按 slug 查询应用。
 func (s *Store) GetAppBySlug(ctx context.Context, slug string) (*App, error) {
 	return scanApp(s.db.QueryRowContext(ctx,
-		`SELECT id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
-		deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script, deploy_script, deploy_template_kind, deploy_template_content, server_tags FROM apps WHERE slug = ?`, slug))
+		`SELECT `+appColumns+` FROM apps WHERE slug = ?`, slug))
 }
 
 // ListApps 返回全部应用（按创建时间倒序）。
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, slug, root, description, created_at, provider, site_name, site_port, site_type, healthcheck_path,
-		deploy_mode, target_dir, restart_cmd, init_script, env_json, keep_paths, healthcheck_port, rollback_script, deploy_script, deploy_template_kind, deploy_template_content, server_tags FROM apps ORDER BY created_at DESC, id DESC`)
+		`SELECT `+appColumns+` FROM apps ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("查询应用列表: %w", err)
 	}
@@ -175,11 +181,13 @@ func scanApp(row interface{ Scan(...any) error }) (*App, error) {
 		rbScript                                                sql.NullString
 		deployScript, deployTemplateKind, deployTemplateContent sql.NullString
 		serverTagsJSON                                          sql.NullString
+		healthProbe, healthProbeHost                            sql.NullString
 	)
 	err := row.Scan(&app.ID, &app.Name, &app.Slug, &root, &desc, &app.CreatedAt,
 		&provider, &siteName, &sitePort, &siteType, &health,
 		&deployMode, &targetDir, &restartCmd, &initScript, &envJSON, &keepPaths, &healthPort, &rbScript,
-		&deployScript, &deployTemplateKind, &deployTemplateContent, &serverTagsJSON)
+		&deployScript, &deployTemplateKind, &deployTemplateContent, &serverTagsJSON,
+		&healthProbe, &healthProbeHost)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("查询应用: %w", ErrNotFound)
@@ -222,6 +230,8 @@ func scanApp(row interface{ Scan(...any) error }) (*App, error) {
 	if app.ServerTags == nil {
 		app.ServerTags = []string{}
 	}
+	app.HealthcheckProbe = defaultHealthProbe(healthProbe.String)
+	app.HealthcheckProbeHost = strPtr(healthProbeHost)
 	return &app, nil
 }
 
@@ -264,6 +274,56 @@ func defaultProvider(p string) string {
 		return v
 	}
 	return AppProviderBuiltin
+}
+
+// 健康检查探测位置（迁移 0021）。
+const (
+	// HealthProbeServer 用服务器接入地址探测（默认，与迁移前行为一致）。
+	HealthProbeServer = "server"
+	// HealthProbeLoopback 在目标机上探测 127.0.0.1。
+	HealthProbeLoopback = "loopback"
+	// HealthProbeCustom 在目标机上探测 healthcheck_probe_host。
+	HealthProbeCustom = "custom"
+)
+
+// defaultHealthProbe 把空值归一为 server（迁移的列默认值，读取旧数据也走这里）。
+func defaultHealthProbe(p string) string {
+	if v := strings.TrimSpace(p); v != "" {
+		return v
+	}
+	return HealthProbeServer
+}
+
+// LatestReleaseServerHosts 返回应用最近一次发布的目标服务器地址（去重、按 host 升序）。
+//
+// 供 GET /apps/{id} 展示「服务器地址」探测位置的生效地址：应用本身不绑定服务器，
+// 目标机是在创建发布时选的，所以只能从最近一次发布反推。从未发布过返回空切片。
+func (s *Store) LatestReleaseServerHosts(ctx context.Context, appID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT srv.host
+		  FROM release_runs rr
+		  JOIN releases rel ON rel.id = rr.release_id
+		  JOIN servers  srv ON srv.id = rr.server_id
+		 WHERE rel.app_id = ?
+		   AND rel.id = (SELECT id FROM releases WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT 1)
+		 ORDER BY srv.host ASC`, appID, appID)
+	if err != nil {
+		return nil, fmt.Errorf("查询应用 %s 的发布目标主机: %w", appID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]string, 0, 4)
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, fmt.Errorf("扫描应用 %s 的发布目标主机: %w", appID, err)
+		}
+		out = append(out, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历应用 %s 的发布目标主机: %w", appID, err)
+	}
+	return out, nil
 }
 
 // nullableIntFromPtr 把 *int 转成可空 sql 值。
@@ -312,6 +372,40 @@ func (s *Store) UpdateAppSite(ctx context.Context, id string, provider, siteName
 	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("更新应用 %s 部署配置: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("更新应用 %s 后读取影响行数: %w", id, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("更新应用 %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// UpdateAppProbe 更新健康检查探测位置（迁移 0021 的两列）。
+//
+// nil 表示不改；要清空就往传入的空串里写——probe 清空回到 server（列默认值），
+// probeHost 清空落 NULL。不做业务校验（主机格式与「custom 必须有主机」在 API 层）。
+func (s *Store) UpdateAppProbe(ctx context.Context, id string, probe, probeHost *string) error {
+	sets := make([]string, 0, 2)
+	args := make([]any, 0, 3)
+	if probe != nil {
+		sets = append(sets, "healthcheck_probe = ?")
+		args = append(args, defaultHealthProbe(*probe))
+	}
+	if probeHost != nil {
+		sets = append(sets, "healthcheck_probe_host = ?")
+		args = append(args, nullableStr(emptyToNil(*probeHost)))
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	query := `UPDATE apps SET ` + strings.Join(sets, ", ") + ` WHERE id = ?`
+	args = append(args, id)
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("更新应用 %s 探测位置: %w", id, err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {

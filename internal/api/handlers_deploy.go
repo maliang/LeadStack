@@ -88,6 +88,11 @@ type appPayload struct {
 	SitePort        *int    `json:"site_port"`
 	SiteType        *string `json:"site_type"`
 	HealthcheckPath *string `json:"healthcheck_path"`
+	// 健康检查探测位置（迁移 0021）：server / loopback / custom + custom 的主机。
+	HealthcheckProbe     string  `json:"healthcheck_probe"`
+	HealthcheckProbeHost *string `json:"healthcheck_probe_host"`
+	// HealthcheckTarget 是只读计算字段（生效探测地址），供界面直接展示。
+	HealthcheckTarget *healthcheckTargetPayload `json:"healthcheck_target"`
 
 	DeployMode            string  `json:"deploy_mode"`
 	TargetDir             *string `json:"target_dir"`
@@ -158,6 +163,8 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 		SitePort:              app.SitePort,
 		SiteType:              app.SiteType,
 		HealthcheckPath:       app.HealthcheckPath,
+		HealthcheckProbe:      normalizeHealthProbeMode(app.HealthcheckProbe),
+		HealthcheckProbeHost:  app.HealthcheckProbeHost,
 		DeployMode:            app.DeployMode,
 		TargetDir:             app.TargetDir,
 		RestartCmd:            app.RestartCmd,
@@ -187,7 +194,9 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 
 // newAppPayload 按调用者可见性构造应用表示（四个应用端点共用）。
 func (a *API) newAppPayload(r *http.Request, app store.App, releaseCount int) appPayload {
-	return visibleApp(app, a.appSensitiveVisible(r), releaseCount)
+	payload := visibleApp(app, a.appSensitiveVisible(r), releaseCount)
+	payload.HealthcheckTarget = a.healthcheckTargetOf(r.Context(), app)
+	return payload
 }
 
 // appServerTagsOrEmpty 保证对外输出是空切片而不是 nil（JSON 里恒为 []）。
@@ -457,6 +466,8 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		SitePort              *int   `json:"site_port"`
 		SiteType              string `json:"site_type"`
 		HealthcheckPath       string `json:"healthcheck_path"`
+		HealthcheckProbe      string `json:"healthcheck_probe"`
+		HealthcheckProbeHost  string `json:"healthcheck_probe_host"`
 		DeployMode            string `json:"deploy_mode"`
 		TargetDir             string `json:"target_dir"`
 		RestartCmd            string `json:"restart_cmd"`
@@ -526,6 +537,24 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		app.HealthcheckPort = nil
 	}
 	app.RollbackScript = dv2.RollbackScript
+	// 探测位置（迁移 0021）：不传就是默认 server。
+	probe, perr := normalizeProbePatch(strPtrOrNil(req.HealthcheckProbe))
+	if perr != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, perr.Error())
+		return
+	}
+	probeHost, herr := normalizeProbeHost(req.HealthcheckProbeHost)
+	if herr != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, herr.Error())
+		return
+	}
+	if probe == store.HealthProbeCustom && probeHost == "" {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument,
+			"选「自定义主机」时必须填写 healthcheck_probe_host（只填主机，端口由 healthcheck_port 决定，为空则用 site_port）")
+		return
+	}
+	app.HealthcheckProbe = probe
+	app.HealthcheckProbeHost = strPtrOrNil(probeHost)
 	app.DeployScript = strPtrOrNil(req.DeployScript)
 	app.DeployTemplateKind = strPtrOrNil(req.DeployTemplateKind)
 	app.DeployTemplateContent = strPtrOrNil(req.DeployTemplateContent)
@@ -599,7 +628,10 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		SiteType    *string `json:"site_type"`
 		// HealthcheckPath 与 HealthcheckPort 需要区分「缺键 / 显式 null / 有值」：
 		// 界面清空发的是显式 null，用 *string 会与「没传」混在一起（IDE-7）。
-		HealthcheckPath       patchString `json:"healthcheck_path"`
+		HealthcheckPath patchString `json:"healthcheck_path"`
+		// 探测位置（IDE-8）沿用同一套三态语义。
+		HealthcheckProbe      patchString `json:"healthcheck_probe"`
+		HealthcheckProbeHost  patchString `json:"healthcheck_probe_host"`
 		DeployMode            *string     `json:"deploy_mode"`
 		TargetDir             *string     `json:"target_dir"`
 		RestartCmd            *string     `json:"restart_cmd"`
@@ -620,12 +652,13 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == nil && req.Root == nil && req.Description == nil && req.Provider == nil &&
 		req.SiteName == nil && req.SitePort == nil && req.SiteType == nil && !req.HealthcheckPath.Set &&
+		!req.HealthcheckProbe.Set && !req.HealthcheckProbeHost.Set &&
 		req.DeployMode == nil && req.TargetDir == nil && req.RestartCmd == nil && req.InitScript == nil &&
 		req.EnvJSON == nil && req.KeepPaths == nil && !req.HealthcheckPort.Set && req.RollbackScript == nil &&
 		req.DeployScript == nil && req.DeployTemplateKind == nil && req.DeployTemplateContent == nil &&
 		req.ServerTags == nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument,
-			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path/server_tags 之一")
+			"至少需要提供 name/root/description/provider/site_name/site_port/site_type/healthcheck_path/healthcheck_probe/server_tags 之一")
 		return
 	}
 	if req.Name != nil {
@@ -665,6 +698,18 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 			providerPtr = &v
 		}
 		if err := a.st.UpdateAppSite(r.Context(), app.ID, providerPtr, site.SiteName, site.SiteType, site.HealthcheckPath, site.SitePort); err != nil {
+			a.writeStoreError(w, r, err)
+			return
+		}
+	}
+	// 探测位置（IDE-8）：缺键 = 不改；显式 null / 空串 = 回到默认 server；有值 = 设值。
+	if req.HealthcheckProbe.Set || req.HealthcheckProbeHost.Set {
+		probe, host, perr := resolveAppProbePatch(*app, req.HealthcheckProbe, req.HealthcheckProbeHost)
+		if perr != nil {
+			writeError(w, http.StatusBadRequest, codeInvalidArgument, perr.Error())
+			return
+		}
+		if err := a.st.UpdateAppProbe(r.Context(), app.ID, probe, host); err != nil {
 			a.writeStoreError(w, r, err)
 			return
 		}
@@ -1162,14 +1207,19 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	// 否则范围用户只看得到全局最新 N 条，自己那条更早的发布被截掉，前端会误报
 	// 「你所授权分组与服务器范围内暂无发布记录」（F2）。allowedServerIDList 返回
 	// nil 表示全局范围（不加限制），与告警概览用的是同一可见性来源。
-	if ids := a.allowedServerIDList(r); ids != nil {
-		if len(ids) == 0 {
+	//
+	// 注意：这里**只**做「可见性收窄」，不承担任何「为了看到更多而放宽」的职责。
+	scopeIDs := a.allowedServerIDList(r)
+	scopeRestricted := scopeIDs != nil
+	if scopeRestricted {
+		if len(scopeIDs) == 0 {
 			// 范围内没有任何服务器：直接回空页，不查库（也避免 SQL 出现 IN ()）。
+			// 带上 empty_reason，前端才能说清「账号未授权任何服务器」而不是一片空白。
 			_, _, meta := params.window(0)
-			writePagedList(w, params, []store.Release{}, meta)
+			writeReleaseList(w, params, []store.Release{}, meta, releaseEmptyReasonScopeEmpty)
 			return
 		}
-		filter.ServerIDs = ids
+		filter.ServerIDs = scopeIDs
 	}
 	releases, err := a.st.ListReleases(r.Context(), filter)
 	if err != nil {
@@ -1200,11 +1250,52 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 		}
 		releases = filtered
 	}
+	// 空集归因：受限账号拿到空列表时，「范围为空」与「范围里确实没有发布」在响应上
+	// 必须能区分（IDE-11 归因 D1）。只有「受限范围 + 没有任何业务筛选条件」才把空集
+	// 归因到范围上；调用方自己加了 app_id/status 时，空列表的解释权在调用方。
+	if len(releases) == 0 && scopeRestricted && filter.AppID == "" && filter.Status == "" {
+		_, _, meta := params.window(0)
+		writeReleaseList(w, params, []store.Release{}, meta, releaseEmptyReasonScopeNoMatch)
+		return
+	}
 	start, end, meta := params.window(len(releases))
 	if !params.Paged {
 		start, end = 0, len(releases)
 	}
-	writePagedList(w, params, releases[start:end], meta)
+	writeReleaseList(w, params, releases[start:end], meta, "")
+}
+
+// 发布列表空集原因（GET /releases 的空列表语义）。
+//
+// 为什么需要：受限账号在「授权范围为空」和「范围内确实没有发布」两种情况下拿到的是
+// 同一个 `{"data":[]}`，前端无从判断这是权限没配对还是事实如此，用户只能反复检查
+// 权限配置（IDE-11 归因 D1）。空集原因让前端给出带解释的空态，而不是一片空白。
+//
+// 契约（附加字段，非破坏性）：仅当 `data` 为空且能归因时，响应顶层多一个
+// `empty_reason` 字段；取值如下。字段缺失 = 无特殊语义（例如全局账号确实没有发布）。
+const (
+	// releaseEmptyReasonScopeEmpty：调用者的授权范围内一台服务器都没有
+	// （分组无成员 / 角色范围为空）。前端应引导去配权限，而不是「去发一次发布」。
+	releaseEmptyReasonScopeEmpty = "scope_empty"
+	// releaseEmptyReasonScopeNoMatch：授权范围内有服务器，但没有发布以它们为目标。
+	// 前端应提示「当前授权范围内暂无发布记录」。
+	releaseEmptyReasonScopeNoMatch = "scope_no_match"
+)
+
+// writeReleaseList 输出发布列表；reason 非空时附带 empty_reason。
+//
+// 形状兼容：未分页仍是 `{data:[...]}`，分页仍是 `{data:[...],page:{...}}`，
+// empty_reason 只是**附加**字段（既有验收依赖 data 的形状，不能改）。
+func writeReleaseList(w http.ResponseWriter, params pageParams, items any, meta pageMeta, reason string) {
+	if reason == "" {
+		writePagedList(w, params, items, meta)
+		return
+	}
+	if !params.Paged {
+		writeJSON(w, http.StatusOK, map[string]any{"data": items, "empty_reason": reason})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": items, "page": meta, "empty_reason": reason})
 }
 
 // handleCreateRelease 处理 POST /api/v1/releases：落库后立即返回，执行在后台。
