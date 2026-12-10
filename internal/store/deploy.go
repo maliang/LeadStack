@@ -161,6 +161,107 @@ func (s *Store) CountAppReleases(ctx context.Context, appID string) (int, error)
 	return n, nil
 }
 
+// AppDeploySummary 是一个应用的部署摘要：发布数 + 最新一次发布。
+//
+// 单独成类型是为了让应用列表只做一次批量计算，而不是「每个应用查两遍」（N+1）——
+// 应用列表本来就要长期展示这两项，逐行查询会随应用数量线性放大。
+type AppDeploySummary struct {
+	ReleaseCount int
+	// LastRelease 为该应用最新一次发布（按 created_at DESC, id DESC）；无发布时为 nil。
+	LastRelease *Release
+}
+
+// ListAppDeploySummaries 批量返回多个应用的发布数与最新一次发布。
+//
+// 无论 appIDs 有多少个，都只发两条查询（一次聚合计数 + 一次「每个应用最新一条」），
+// 所以应用列表的查询次数是常数，不随应用数量增长。
+// 无发布的应用也会得到零值条目（ReleaseCount=0、LastRelease=nil），
+// 调用方不需要再区分「没有这个 key」与「没有发布」。
+func (s *Store) ListAppDeploySummaries(ctx context.Context, appIDs []string) (map[string]AppDeploySummary, error) {
+	out := make(map[string]AppDeploySummary, len(appIDs))
+	ids := uniqueNonEmptyIDs(appIDs)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := idArgs(ids)
+	ph := placeholders(len(ids))
+
+	// 一次聚合出所有应用的发布数（GROUP BY app_id）。
+	counts := make(map[string]int, len(ids))
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT app_id, COUNT(*) FROM releases WHERE app_id IN (`+ph+`) GROUP BY app_id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("统计应用发布数: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var appID string
+		var n int
+		if err := rows.Scan(&appID, &n); err != nil {
+			return nil, fmt.Errorf("扫描应用发布数: %w", err)
+		}
+		counts[appID] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历应用发布数: %w", err)
+	}
+	for _, id := range ids {
+		out[id] = AppDeploySummary{ReleaseCount: counts[id]}
+	}
+
+	// 一次取回每个应用的最新一条发布：相关子查询按 (created_at DESC, id DESC) 取首行，
+	// 与列表排序口径一致，避免「列表按时间倒序、最新发布却是另一条」的自相矛盾。
+	latestRows, err := s.db.QueryContext(ctx,
+		`SELECT `+releaseColumns+releaseFrom+`
+		  WHERE releases.app_id IN (`+ph+`)
+		    AND releases.id = (SELECT r2.id FROM releases r2
+		                        WHERE r2.app_id = releases.app_id
+		                        ORDER BY r2.created_at DESC, r2.id DESC LIMIT 1)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询应用最新发布: %w", err)
+	}
+	defer func() { _ = latestRows.Close() }()
+	for latestRows.Next() {
+		rel, err := scanRelease(latestRows)
+		if err != nil {
+			return nil, err
+		}
+		summary := out[rel.AppID]
+		summary.LastRelease = rel
+		out[rel.AppID] = summary
+	}
+	if err := latestRows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历应用最新发布: %w", err)
+	}
+	return out, nil
+}
+
+// uniqueNonEmptyIDs 去重并丢弃空 ID，保持入参顺序（批量查询的 IN 参数）。
+func uniqueNonEmptyIDs(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, id := range in {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// idArgs 把 ID 列表转成 SQL 参数切片。
+func idArgs(ids []string) []any {
+	out := make([]any, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id)
+	}
+	return out
+}
+
 // scanApp 把一行映射为 App。
 func scanApp(row interface{ Scan(...any) error }) (*App, error) {
 	var (
