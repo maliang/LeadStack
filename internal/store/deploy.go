@@ -951,6 +951,145 @@ func (s *Store) SummarizeReleaseStatus(ctx context.Context, releaseID string) (s
 	}
 }
 
+// ReleaseRunsSummary 是一次发布的目标服务器执行结果聚合（列表用四态计数）。
+//
+// 五段之和恒等于 Total：pending/running 归入 Active，success/failed/canceled 各自
+// 独立成段。「已取消」必须单独计数——既不能并进 Active（它不是「还在跑」），也不能
+// 并进 Failed（用户自己点的中止不是失败）。否则「成功 + 失败 + 进行中」加总对不上
+// 发布的目标台数，列表上的进度就是错的。
+type ReleaseRunsSummary struct {
+	Success  int `json:"success"`
+	Failed   int `json:"failed"`
+	Active   int `json:"active"`
+	Canceled int `json:"canceled"`
+	Total    int `json:"total"`
+}
+
+// ReleaseTargetPreview 是目标服务器摘要中的一条（仅用于列表）。
+//
+// ServerName 在服务器已被删除时为**空串**（不省略字段），由前端用 ServerID 兜底，
+// 与发布详情里 runs 的既有语义一致。全量目标服务器仍在发布详情的 runs 里。
+type ReleaseTargetPreview struct {
+	ServerID   string `json:"server_id"`
+	ServerName string `json:"server_name"`
+	Status     string `json:"status"`
+}
+
+// ReleaseRunsAggregate 是单次发布在列表里的聚合结果。
+type ReleaseRunsAggregate struct {
+	Summary ReleaseRunsSummary
+	// TargetCount 是目标服务器总数，可能大于 len(Targets)：列表只回前几台。
+	TargetCount int
+	// Targets 按 server_id 升序稳定排列，长度 ≤ 调用方给的 previewLimit。
+	Targets []ReleaseTargetPreview
+}
+
+// SummarizeReleaseRuns 批量聚合一批发布的执行结果（四态计数 + 目标服务器摘要）。
+//
+// 固定两条语句，与发布条数无关（列表禁止逐条查 release_runs 的 N+1）：
+//  1. 按 (release_id, status) 分组计数 → runs_summary；
+//  2. 按 (release_id, server_id) 取 run 明细 LEFT JOIN servers 取名 → targets。
+//
+// targets 按 server_id 升序（稳定顺序：同一发布「前 3 台」不会每次换人），只回
+// previewLimit 条，总数走 TargetCount；previewLimit ≤ 0 时只计数不回名称。
+// 返回的 map 对每个传入 ID 都有条目（无 run 时为零值），调用方无需判存在。
+func (s *Store) SummarizeReleaseRuns(ctx context.Context, releaseIDs []string, previewLimit int) (map[string]ReleaseRunsAggregate, error) {
+	out := make(map[string]ReleaseRunsAggregate, len(releaseIDs))
+	ids := make([]string, 0, len(releaseIDs))
+	for _, id := range releaseIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := out[id]; ok {
+			continue
+		}
+		out[id] = ReleaseRunsAggregate{Targets: []ReleaseTargetPreview{}}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+
+	// ① 四态计数：一次分组聚合，不按发布循环查询。
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT release_id, status, COUNT(*) FROM release_runs
+		  WHERE release_id IN (`+placeholders+`)
+		  GROUP BY release_id, status`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("统计发布执行结果: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var releaseID, status string
+		var n int
+		if err := rows.Scan(&releaseID, &status, &n); err != nil {
+			return nil, fmt.Errorf("扫描发布执行结果: %w", err)
+		}
+		agg, ok := out[releaseID]
+		if !ok {
+			continue
+		}
+		switch status {
+		case ReleaseStatusSuccess:
+			agg.Summary.Success += n
+		case ReleaseStatusFailed:
+			agg.Summary.Failed += n
+		case ReleaseStatusCanceled:
+			agg.Summary.Canceled += n
+		default:
+			// pending / running 以及任何未终结态都算「进行中」：刚创建的发布
+			// 必须显示 0/0/N/0/N，而不是全 0（那会被前端当成「没有目标」）。
+			agg.Summary.Active += n
+		}
+		agg.Summary.Total += n
+		out[releaseID] = agg
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历发布执行结果: %w", err)
+	}
+
+	if previewLimit <= 0 {
+		previewLimit = 0
+	}
+
+	// ② 目标服务器摘要：同一条语句取全量明细，按 server_id 排序后只留前 previewLimit 条，
+	// 其余只计数——避免长发布把列表响应撑大，也避免逐条查询。
+	rows2, err := s.db.QueryContext(ctx,
+		`SELECT rr.release_id, rr.server_id, rr.status, COALESCE(s.name, '')
+		   FROM release_runs rr LEFT JOIN servers s ON s.id = rr.server_id
+		  WHERE rr.release_id IN (`+placeholders+`)
+		  ORDER BY rr.release_id ASC, rr.server_id ASC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询发布目标服务器摘要: %w", err)
+	}
+	defer func() { _ = rows2.Close() }()
+	for rows2.Next() {
+		var releaseID string
+		var target ReleaseTargetPreview
+		if err := rows2.Scan(&releaseID, &target.ServerID, &target.Status, &target.ServerName); err != nil {
+			return nil, fmt.Errorf("扫描发布目标服务器摘要: %w", err)
+		}
+		agg, ok := out[releaseID]
+		if !ok {
+			continue
+		}
+		agg.TargetCount++
+		if len(agg.Targets) < previewLimit {
+			agg.Targets = append(agg.Targets, target)
+		}
+		out[releaseID] = agg
+	}
+	if err := rows2.Err(); err != nil {
+		return nil, fmt.Errorf("遍历发布目标服务器摘要: %w", err)
+	}
+	return out, nil
+}
+
 // scanRelease 把一行映射为 Release。
 func scanRelease(row interface{ Scan(...any) error }) (*Release, error) {
 	var (

@@ -1393,7 +1393,80 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	if !params.Paged {
 		start, end = 0, len(releases)
 	}
-	writeReleaseList(w, params, releases[start:end], meta, "")
+	// 摘要只在本页（已经过范围过滤）的集合上计算：发布条数再多，聚合也只是一次批量查询。
+	items, lerr := a.releaseListItems(r, releases[start:end])
+	if lerr != nil {
+		a.internalError(w, r, lerr)
+		return
+	}
+	writeReleaseList(w, params, items, meta, "")
+}
+
+// releaseListTargetPreview 是列表里「前 N 台目标服务器」的取值上限。
+//
+// 已确认的展示粒度：列表给「N 台 + 前 3 个名称」可展开，全量在发布详情的 runs 里。
+// 不做整表平铺——一次发 200 台会把列表响应撑大十几倍。
+const releaseListTargetPreview = 3
+
+// releaseListItem 是 GET /releases 的列表项：store.Release 的字段原样平铺（形状不变），
+// runs_summary 与 targets 只是**附加**字段。
+type releaseListItem struct {
+	store.Release
+	RunsSummary store.ReleaseRunsSummary `json:"runs_summary"`
+	Targets     releaseTargetsPayload    `json:"targets"`
+}
+
+// releaseTargetsPayload 是目标服务器摘要：总数 + 前几台的 {server_id, server_name, status}。
+type releaseTargetsPayload struct {
+	TargetCount int                          `json:"target_count"`
+	Servers     []store.ReleaseTargetPreview `json:"servers"`
+}
+
+// releaseListItems 为发布列表补上 runs_summary 与 targets。
+//
+// 为什么必须由后端给：列表原先只回 store.Release（不含 runs），前端只能按 runs 计数，
+// 于是列表进度恒为 0/0/0，而带 runs 的详情页却是对的——同一份事实两个来源，必然对不上。
+// 现在列表与详情读同一个 release_runs：四态计数与详情逐条统计完全相等。
+//
+// 两次批量聚合（见 store.SummarizeReleaseRuns），与列表条数无关。
+//
+// 范围收窄只作用于服务器**名称**：计数与详情保持一致（详情本来就返回全部 run，且
+// run 里的 server_id 也不做收窄），但范围外服务器的名字一律回空串——名称会平白
+// 告诉范围用户"这台机器之外还有几台属于别的组、它们叫什么"，与 server_count 的
+// 范围口径保持一致。前端拿到空串时用 server_id 兜底（与服务器已删除同一种降级）。
+func (a *API) releaseListItems(r *http.Request, releases []store.Release) ([]releaseListItem, error) {
+	items := make([]releaseListItem, 0, len(releases))
+	if len(releases) == 0 {
+		return items, nil
+	}
+	ids := make([]string, 0, len(releases))
+	for _, rel := range releases {
+		ids = append(ids, rel.ID)
+	}
+	aggs, err := a.st.SummarizeReleaseRuns(r.Context(), ids, releaseListTargetPreview)
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range releases {
+		agg := aggs[rel.ID]
+		servers := make([]store.ReleaseTargetPreview, 0, len(agg.Targets))
+		for _, target := range agg.Targets {
+			if target.ServerName != "" && !a.canAccessServer(r, target.ServerID) {
+				// 范围外：保留 ID 与状态（与详情一致），隐去名称。
+				target.ServerName = ""
+			}
+			servers = append(servers, target)
+		}
+		items = append(items, releaseListItem{
+			Release:     rel,
+			RunsSummary: agg.Summary,
+			Targets: releaseTargetsPayload{
+				TargetCount: agg.TargetCount,
+				Servers:     servers,
+			},
+		})
+	}
+	return items, nil
 }
 
 // 发布列表空集原因（GET /releases 的空列表语义）。
