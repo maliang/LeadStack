@@ -112,6 +112,54 @@ func (s *Store) ListServers(ctx context.Context) ([]Server, error) {
 	return out, nil
 }
 
+// ServerTagRef 是服务器「ID + 标签」的最小投影。
+//
+// 批量口径计算（如应用的服务器数）只需要 id 与 tags，不必拉整行服务器——
+// 整行会带上凭证引用、实况字段等与口径无关的内容。
+type ServerTagRef struct {
+	ID       string
+	TagsJSON string
+}
+
+// ListServerTagRefs 返回服务器的 ID 与标签投影，供批量计算「标签命中服务器数」。
+//
+// scopeServerIDs 为 nil 表示不受范围限制（全局角色）；非 nil 时只返回范围内的服务器，
+// 空切片表示范围内没有任何服务器——直接返回空集，不查库、也不拼出 `IN ()`。
+// 单条查询返回全部所需行：命中判定留在调用方（与发布目标解析复用同一实现）。
+func (s *Store) ListServerTagRefs(ctx context.Context, scopeServerIDs []string) ([]ServerTagRef, error) {
+	query := `SELECT id, tags FROM servers`
+	args := make([]any, 0, len(scopeServerIDs))
+	if scopeServerIDs != nil {
+		if len(scopeServerIDs) == 0 {
+			return []ServerTagRef{}, nil
+		}
+		query += ` WHERE id IN (` + placeholders(len(scopeServerIDs)) + `)`
+		for _, id := range scopeServerIDs {
+			args = append(args, id)
+		}
+	}
+	query += ` ORDER BY id`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询服务器标签: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ServerTagRef, 0, 8)
+	for rows.Next() {
+		var ref ServerTagRef
+		if err := rows.Scan(&ref.ID, &ref.TagsJSON); err != nil {
+			return nil, fmt.Errorf("扫描服务器标签: %w", err)
+		}
+		out = append(out, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历服务器标签: %w", err)
+	}
+	return out, nil
+}
+
 // GetServer 按 ID 查询服务器，不存在返回 ErrNotFound。
 func (s *Store) GetServer(ctx context.Context, id string) (*Server, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+serverColumns+` FROM servers WHERE id = ?`, id)

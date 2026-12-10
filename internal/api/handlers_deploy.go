@@ -107,6 +107,13 @@ type appPayload struct {
 	DeployTemplateContent *string `json:"deploy_template_content"`
 
 	ReleaseCount int `json:"release_count"`
+	// ServerCount 是应用当前的发布目标服务器数（**始终出现**）。
+	// 口径（已确认）：应用绑定标签命中的服务器数（OR 语义，与发布目标解析同源）；
+	// 未绑定标签 = 调用者可见范围内服务器总数。非全局范围用户只统计范围内服务器。
+	ServerCount int `json:"server_count"`
+	// LastRelease 是应用最新一次发布的摘要（**始终出现**，无发布时为 null）。
+	// 不省略字段：前端靠「字段存在但为 null」区分「确实没发布」与「后端太旧没这个字段」。
+	LastRelease *appLastReleasePayload `json:"last_release"`
 	// ServerTags 是应用绑定的发布目标服务器标签（**始终出现**，空数组表示不限制）。
 	// 不用 omitempty：前端必须能区分「空数组 = 未绑定」与「字段缺失」。
 	ServerTags []string `json:"server_tags"`
@@ -116,6 +123,42 @@ type appPayload struct {
 	EnvKeysTruncated bool `json:"env_keys_truncated,omitempty"`
 	// Redacted 表示敏感字段已被收敛（调用者看不到环境变量值/脚本）。
 	Redacted bool `json:"redacted"`
+}
+
+// appLastReleasePayload 是应用表示里的「最近一次发布」摘要。
+//
+// 刻意只给几个字段而不直接回 store.Release：发布详情里的 template_snapshot
+// 是最大 256KB 的模板快照，列表页每行带一份既浪费带宽也没人读。
+// id 供前端直接跳发布详情；created_at / started_at / finished_at 够算耗时。
+type appLastReleasePayload struct {
+	ID         string `json:"id"`
+	Version    string `json:"version"`
+	Status     string `json:"status"`
+	CreatedAt  int64  `json:"created_at"`
+	StartedAt  *int64 `json:"started_at"`
+	FinishedAt *int64 `json:"finished_at"`
+}
+
+// appPayloadStats 是一次批量算出的应用统计字段（列表与单应用共用同一组口径）。
+type appPayloadStats struct {
+	ReleaseCount int
+	ServerCount  int
+	LastRelease  *appLastReleasePayload
+}
+
+// newAppLastReleasePayload 把最新发布转成对外摘要；nil 进 nil 出（JSON 里为 null）。
+func newAppLastReleasePayload(rel *store.Release) *appLastReleasePayload {
+	if rel == nil {
+		return nil
+	}
+	return &appLastReleasePayload{
+		ID:         rel.ID,
+		Version:    rel.Version,
+		Status:     rel.Status,
+		CreatedAt:  rel.CreatedAt,
+		StartedAt:  rel.StartedAt,
+		FinishedAt: rel.FinishedAt,
+	}
 }
 
 // appSensitiveVisible 判断调用者能否看到应用的敏感字段（R1：scope=all 且持 deploy.write）。
@@ -149,7 +192,7 @@ func envKeysOf(raw *string) ([]string, bool) {
 //
 // full=true 才带敏感字段原值（env_json / init_script / restart_cmd）；否则三者一律 null，
 // 但字段保留（R1：只置 null，不删字段、不改鉴权结论）。env_keys 无论是否 full 都只给键名。
-func visibleApp(app store.App, full bool, releaseCount int) appPayload {
+func visibleApp(app store.App, full bool, stats appPayloadStats) appPayload {
 	keys, truncated := envKeysOf(app.EnvJSON)
 	payload := appPayload{
 		ID:                    app.ID,
@@ -176,7 +219,9 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 		DeployScript:          app.DeployScript,
 		DeployTemplateKind:    app.DeployTemplateKind,
 		DeployTemplateContent: app.DeployTemplateContent,
-		ReleaseCount:          releaseCount,
+		ReleaseCount:          stats.ReleaseCount,
+		ServerCount:           stats.ServerCount,
+		LastRelease:           stats.LastRelease,
 		ServerTags:            appServerTagsOrEmpty(app.ServerTags),
 		EnvKeys:               keys,
 		EnvKeysTruncated:      truncated,
@@ -192,11 +237,78 @@ func visibleApp(app store.App, full bool, releaseCount int) appPayload {
 	return payload
 }
 
-// newAppPayload 按调用者可见性构造应用表示（四个应用端点共用）。
-func (a *API) newAppPayload(r *http.Request, app store.App, releaseCount int) appPayload {
-	payload := visibleApp(app, a.appSensitiveVisible(r), releaseCount)
+// newAppPayload 按调用者可见性构造应用表示（列表/详情/创建/更新共用）。
+func (a *API) newAppPayload(r *http.Request, app store.App, stats appPayloadStats) appPayload {
+	payload := visibleApp(app, a.appSensitiveVisible(r), stats)
 	payload.HealthcheckTarget = a.healthcheckTargetOf(r.Context(), app)
 	return payload
+}
+
+// appStatsOf 批量算出若干应用的统计字段（发布数 / 最新发布 / 服务器数）。
+//
+// 应用列表用一次调用覆盖所有应用：固定 3 条查询（发布数、最新发布、服务器标签），
+// 不随应用数量增长——这是「列表不得 N+1」的落地方式，新增字段一律走这里。
+func (a *API) appStatsOf(r *http.Request, apps []store.App) (map[string]appPayloadStats, error) {
+	out := make(map[string]appPayloadStats, len(apps))
+	if len(apps) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(apps))
+	for _, app := range apps {
+		ids = append(ids, app.ID)
+	}
+	summaries, err := a.st.ListAppDeploySummaries(r.Context(), ids)
+	if err != nil {
+		return nil, err
+	}
+	serverCounts, err := a.appServerCounts(r, apps)
+	if err != nil {
+		return nil, err
+	}
+	for _, app := range apps {
+		summary := summaries[app.ID]
+		out[app.ID] = appPayloadStats{
+			ReleaseCount: summary.ReleaseCount,
+			ServerCount:  serverCounts[app.ID],
+			LastRelease:  newAppLastReleasePayload(summary.LastRelease),
+		}
+	}
+	return out, nil
+}
+
+// appServerCounts 批量算出每个应用的 server_count。
+//
+// 口径与发布目标解析同源（IDE-25 已确认）：
+//   - 应用绑定了标签：命中其中任一标签的服务器数（OR 语义，走 tagsIntersect，
+//     与 serverHasAnyAppTag 是同一个实现，避免「界面显示 3 台、发布会话却拒掉 1 台」）；
+//   - 未绑定标签：调用者可见范围内的服务器总数。
+//
+// 范围收窄：只统计 allowedServerIDList 给出的服务器，非全局范围用户看不到范围外数量。
+// 整条路径只有一次服务器查询（只取 id+tags），与应用数量无关。
+func (a *API) appServerCounts(r *http.Request, apps []store.App) (map[string]int, error) {
+	counts := make(map[string]int, len(apps))
+	if len(apps) == 0 {
+		return counts, nil
+	}
+	refs, err := a.st.ListServerTagRefs(r.Context(), a.allowedServerIDList(r))
+	if err != nil {
+		return nil, err
+	}
+	// 服务器标签只解析一次，再对每个应用求交集（应用数量不影响解析成本）。
+	serverTags := make([][]string, 0, len(refs))
+	for _, ref := range refs {
+		serverTags = append(serverTags, parseTags(ref.TagsJSON))
+	}
+	for _, app := range apps {
+		n := 0
+		for _, tags := range serverTags {
+			if len(app.ServerTags) == 0 || tagsIntersect(tags, app.ServerTags) {
+				n++
+			}
+		}
+		counts[app.ID] = n
+	}
+	return counts, nil
 }
 
 // appServerTagsOrEmpty 保证对外输出是空切片而不是 nil（JSON 里恒为 []）。
@@ -237,9 +349,12 @@ func normalizeAppServerTags(in []string) ([]string, error) {
 	return out, nil
 }
 
-// serverHasAnyAppTag 判断服务器标签是否命中应用绑定标签（OR 语义，与 GET /servers?tag= 口径一致）。
-func serverHasAnyAppTag(serverTagsJSON string, appTags []string) bool {
-	serverTags := parseTags(serverTagsJSON)
+// tagsIntersect 判断两组标签是否有交集（OR 语义，精确相等——不做大小写归一化，
+// 与 normalizeAppServerTags 的「本期不做归一化」保持一致）。
+//
+// 单独抽出来是因为批量口径计算需要先解析一次服务器标签再反复比对；
+// 抽成原语而不是另写一套循环，保证 releaseTargetServers / 批量统计永远同源。
+func tagsIntersect(serverTags, appTags []string) bool {
 	for _, want := range appTags {
 		for _, got := range serverTags {
 			if got == want {
@@ -248,6 +363,11 @@ func serverHasAnyAppTag(serverTagsJSON string, appTags []string) bool {
 		}
 	}
 	return false
+}
+
+// serverHasAnyAppTag 判断服务器标签是否命中应用绑定标签（OR 语义，与 GET /servers?tag= 口径一致）。
+func serverHasAnyAppTag(serverTagsJSON string, appTags []string) bool {
+	return tagsIntersect(parseTags(serverTagsJSON), appTags)
 }
 
 // unmatchedAppTagTargets 是**创建/重试/回滚共用的唯一判定**：
@@ -443,13 +563,13 @@ func (a *API) handleListApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]appPayload, 0, len(apps))
+	stats, err := a.appStatsOf(r, apps)
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
 	for _, app := range apps {
-		count, err := a.st.CountAppReleases(r.Context(), app.ID)
-		if err != nil {
-			a.internalError(w, r, err)
-			return
-		}
-		out = append(out, a.newAppPayload(r, app, count))
+		out = append(out, a.newAppPayload(r, app, stats[app.ID]))
 	}
 	writeData(w, http.StatusOK, out)
 }
@@ -595,7 +715,13 @@ func (a *API) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.logger.Info("创建应用", "app_id", app.ID, "slug", app.Slug)
-	writeData(w, http.StatusCreated, a.newAppPayload(r, *app, 0))
+	// 新应用还没有发布，但 server_count 必须立刻是真的（否则列表会再次出现「恒 0」）。
+	stats, err := a.appStatsOf(r, []store.App{*app})
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusCreated, a.newAppPayload(r, *app, stats[app.ID]))
 }
 
 // handleGetApp 处理 GET /api/v1/apps/{id}。
@@ -604,12 +730,12 @@ func (a *API) handleGetApp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	count, err := a.st.CountAppReleases(r.Context(), app.ID)
+	stats, err := a.appStatsOf(r, []store.App{*app})
 	if err != nil {
 		a.internalError(w, r, err)
 		return
 	}
-	writeData(w, http.StatusOK, a.newAppPayload(r, *app, count))
+	writeData(w, http.StatusOK, a.newAppPayload(r, *app, stats[app.ID]))
 }
 
 // handlePatchApp 处理 PATCH /api/v1/apps/{id}。
@@ -758,8 +884,13 @@ func (a *API) handlePatchApp(w http.ResponseWriter, r *http.Request) {
 		a.writeStoreError(w, r, err)
 		return
 	}
-	count, _ := a.st.CountAppReleases(r.Context(), updated.ID)
-	writeData(w, http.StatusOK, a.newAppPayload(r, *updated, count))
+	// 标签可能刚变，server_count 必须跟着重算；发布信息也一并刷新，保持四个端点同口径。
+	stats, err := a.appStatsOf(r, []store.App{*updated})
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, a.newAppPayload(r, *updated, stats[updated.ID]))
 }
 
 // handleDeleteApp 处理 DELETE /api/v1/apps/{id}（有发布记录时 409）。
