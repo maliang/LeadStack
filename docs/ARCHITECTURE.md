@@ -1005,7 +1005,7 @@ type RunOutcome struct {
 | GET/PATCH/DELETE | `/templates/{id}` | 详情 / 修改（已发布快照不受影响）/ 删除 |
 | POST | `/templates/{id}/render` | `{vars}` → 渲染预览 `{content}`（**不执行**，用于 UI 预览） |
 | POST | `/artifacts` | 上传制品（multipart `file` 字段）→ `{id,sha256,size_bytes}`（**sha256 由服务端计算**）；或登记 URL 制品 `{kind:"url",url,sha256,size_bytes?}` —— **`sha256` 必填**（64 位 hex，大写自动归一化），缺失或非法 → 400。理由：校验和是「失败不破坏 current、回滚有意义」的前提，必须在登记时 fail-fast |
-| GET/POST | `/releases` | 发布列表 / 创建发布（见下） |
+| GET/POST | `/releases` | 发布列表 / 创建发布（见下）。列表支持 `?app_id=&status=&server_id=&limit=&cursor=`，`server_id` 见 §66.6 |
 | GET | `/releases/{id}` | 详情 + 各 run 状态与日志摘要 |
 | GET | `/releases/{id}/runs` | 各服务器 run 列表 |
 | GET | `/releases/{id}/runs/{serverID}/logs` | `?after_seq=` 增量拉取日志（**支持断点续读**） |
@@ -2733,12 +2733,20 @@ args = append(args, limit)
 - 空范围：`200` + `data: []` + `page: {has_more:false, next_cursor:""}`，**不是** 403/404（§53.3 的 404 只用于对象级）。
 
 ### 66.5 新增列表接口时的三问
-
 1. 这条 SQL 里有 `LIMIT`（或任何「取前 N 条」）吗？有 ⇒ 范围条件必须在**同一条** SQL 里、且排在 `LIMIT` **之前**，参数顺序同样如此。
 2. `allowedServerIDList` 的两种返回值分开处理了吗？`nil` = 全局不限（不加条件）；空切片 = 范围为空（直接 200 空页，不查库、不拼 `IN ()`）。
 3. 内存里那层复核是**兜底**还是**唯一防线**？若它是唯一防线，说明 `LIMIT` 排在了范围过滤前面，必须改 SQL。
 
 回归测试都构造了「范围内那条排在全局窗口之外」这个关键形态：`internal/store/store_test.go` 的 `TestListReleasesFiltersByServerBeforeLimit` / `TestListAlertsFiltersByServerBeforeLimit`；`internal/api/api_releases_scope_test.go` 的 `TestListReleasesScopeFilterAppliesBeforeLimit`；`internal/api/api_alerts_scope_test.go` 的 `TestListAlertsScopeFilterAppliesBeforeLimit` / `TestListAlertsEmptyScopeReturnsEmptyPage`。反向验证很直接：把 `filter.ServerIDs` 的赋值注释掉，两个 API 测试立刻失败并打印 `{"data":[],"page":{…}}`——正是线上那个「暂无数据」的形态。
+
+### 66.6 单机过滤 `GET /releases?server_id=`（服务器详情「发布」tab）
+
+- **语义**：只返回「这一台在 `release_runs` 里留过记录」的发布，可与 `app_id` / `status` / `limit` / `cursor` / 范围自由组合；空值或纯空白视为未传（全局列表零回归）。
+- **落点**：`internal/store/deploy.go` 的 `ReleaseFilter.ServerID`（**与 `ServerIDs` 是两个字段**）→ `AND EXISTS (SELECT 1 FROM release_runs rr_srv WHERE rr_srv.release_id = releases.id AND rr_srv.server_id = ?)`，写在 `WHERE` 里、排在 `OFFSET/LIMIT` 之前；handler 在 `internal/api/handlers_deploy.go` 的 `handleListReleases`。
+- **为什么不能复用 `ServerIDs`**：那是 any-of（范围交集），单机查询是 exact。塞进 `ServerIDs` 会让「一台范围外机器的发布」因为同时打到了范围内另一台而被命中，等于告诉调用者那台看不见的机器参与过这次发布。
+- **范围外必须由 handler 提前收窄，不能指望 SQL**：两个 `EXISTS` 是同一个发布上的合取，「`ServerID=范围外` + `ServerIDs=[范围内]`」照样会命中（`internal/store/deploy_release_server_filter_test.go` 把这个语义钉死）。所以 handler 先 `canAccessServer` 判定，范围外**不查库**、直接回 200 空列表。
+- **空集口径**：该机器没发布过 → `{"data":[]}`；范围外 → **同一个** `{"data":[]}`（不带 `empty_reason`、不 403/404、分页形态也给空 `page`）。两者逐字节一致是**刻意**的：只要有一个字段能区分，调用者就能反推出这台机器存在且它的发布被藏了（§53.3）。实现上是把 `server_id` 当作 `app_id`/`status` 同级的业务筛选——带它时不做空集归因（`empty_reason` 只解释「范围为空」这一种调用者事实）。
+- **测试**：`internal/store/deploy_release_server_filter_test.go`（exact 语义、合取语义、单机 + 分页）、`internal/api/api_releases_server_filter_test.go`（4 次发布倒序且每条摘要带该机器、范围外与「确实没发布」响应逐字节相同、25 条游标翻页、`app_id`/`status` 组合与跨页保持）。
 
 ## 67. 服务器登录信息：`GET /servers/{id}/access` 的权限、脱敏与审计
 

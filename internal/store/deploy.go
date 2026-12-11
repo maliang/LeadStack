@@ -842,6 +842,15 @@ type ReleaseFilter struct {
 	// 怀疑权限配置（F2 的事实性误报）。nil = 不限；非 nil 空切片 = 范围为空，
 	// ListReleases 直接返回空列表（不再依赖调用方先判空）。
 	ServerIDs []string
+	// ServerID 只保留「这一台服务器参与过（在 release_runs 里有一条记录）」的发布；
+	// 空串表示不限（供服务器详情「发布」tab 使用）。
+	//
+	// 与 ServerIDs 是**两种语义**，不能互相替代：ServerIDs 是「范围内任意一台」（any-of，
+	// 调用者的可见性交集），ServerID 是「必须就是这一台」（exact）。若把单服务器查询
+	// 塞进 ServerIDs，一台范围外服务器的发布只要同时打到了范围内另一台，就会因为
+	// any-of 命中而被返回——等于告诉调用者「这台你看不到的机器参与过这次发布」。
+	// 范围收窄仍由调用方填 ServerIDs，两者取交集（同一台机器两个条件都命中才返回）。
+	ServerID string
 }
 
 // ListReleases 返回发布列表（按创建时间倒序）。
@@ -855,7 +864,7 @@ func (s *Store) ListReleases(ctx context.Context, f ReleaseFilter) ([]Release, e
 		return []Release{}, nil
 	}
 	query := `SELECT ` + releaseColumns + releaseFrom + ` WHERE 1 = 1`
-	args := make([]any, 0, 3+len(f.ServerIDs))
+	args := make([]any, 0, 4+len(f.ServerIDs))
 	if f.AppID != "" {
 		query += ` AND releases.app_id = ?`
 		args = append(args, f.AppID)
@@ -863,6 +872,13 @@ func (s *Store) ListReleases(ctx context.Context, f ReleaseFilter) ([]Release, e
 	if f.Status != "" {
 		query += ` AND releases.status = ?`
 		args = append(args, f.Status)
+	}
+	if f.ServerID != "" {
+		// 单服务器过滤：用 EXISTS 而不是 JOIN，行的粒度不变（一条发布多条 run，JOIN 会
+		// 把同一发布复制成多行，ORDER BY 与 LIMIT 随之失真）。和下面的范围 EXISTS 一样
+		// 写在 WHERE 里，所以「先筛选、后 OFFSET/LIMIT」的顺序由 SQL 保证。
+		query += ` AND EXISTS (SELECT 1 FROM release_runs rr_srv WHERE rr_srv.release_id = releases.id AND rr_srv.server_id = ?)`
+		args = append(args, f.ServerID)
 	}
 	if len(f.ServerIDs) > 0 {
 		// EXISTS 子查询写在 WHERE 里，因此与 LIMIT 一起由 SQLite 执行：先筛范围、再截断，
