@@ -92,6 +92,8 @@ func (a *API) Router() http.Handler {
 			permCheckRead := a.RequirePerm(auth.PermCheckRead)
 			r.With(permCheckRead).Get("/checks", a.handleListChecks)
 			r.With(permCheckRead).Get("/checks/summary", a.handleCheckSummary)
+			// 检测项预设（IDE-32）：静态契约，无需写权限也能读（前端据此给权限说明）。
+			r.With(permCheckRead).Get("/checks/presets", a.handleListCheckPresets)
 			r.With(permCheckRead).Get("/checks/{checkID}", a.handleGetCheck)
 			r.With(permCheckRead).Get("/checks/{checkID}/results", a.handleListCheckResults)
 
