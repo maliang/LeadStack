@@ -76,6 +76,7 @@ const common: Record<string, string> = {
   'common.edit': '编辑',
   'common.enabled': '启用',
   'common.error': '操作失败',
+  'common.collapse': '收起',
   'common.hours': '小时',
   'common.loading': '加载中…',
   'common.minutes': '分钟',

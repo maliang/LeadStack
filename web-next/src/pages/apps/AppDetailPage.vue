@@ -4,6 +4,8 @@ import { RouterLink, useRoute } from 'vue-router'
 import AppIcon from '@/components/AppIcon.vue'
 import AppFormDialog from '@/components/deploy/AppFormDialog.vue'
 import QuickReleaseDialog from '@/components/deploy/QuickReleaseDialog.vue'
+import ReleaseProgress from '@/components/deploy/ReleaseProgress.vue'
+import ReleaseTargets from '@/components/deploy/ReleaseTargets.vue'
 import RollbackDialog from '@/components/deploy/RollbackDialog.vue'
 import { useCan } from '@/composables/useCan'
 import { useServerTagOptions } from '@/composables/useServerTagOptions'
@@ -14,10 +16,11 @@ import {
   appScenarioLabelKey,
   healthcheckProbeLabelKey,
   releaseDurationSeconds,
-  releaseStats,
   releaseStatusLabelKey,
   releaseStatusTone,
   releaseTargetServers,
+  resolveReleaseTargetsSummary,
+  resolveReleaseProgress,
 } from '@/lib/deploy-domain'
 import { errorMessage } from '@/lib/errors'
 import { formatDateTime, formatRelativeTime } from '@/lib/format'
@@ -54,8 +57,58 @@ const actionError = ref<string | null>(null)
 const notice = ref('')
 
 const title = computed(() => app.value?.name || appId.value)
-const latest = computed<Release | null>(() => releases.value[0] ?? null)
-const stats = computed(() => (latest.value ? releaseStats(latest.value) : null))
+// 发布列表读不到时（例如发布都在授权范围外）至少还能显示应用表示里的最近一条，
+// 但那份摘要不带进度聚合，进度会走「暂无进度数据」占位而不是 0。
+const latest = computed<Release | null>(() => releases.value[0] ?? app.value?.last_release ?? null)
+
+/**
+ * 目标服务器列的行内展开：列表接口只回前 3 台，全量在该次发布详情的 runs 里。
+ * 展开是**按需**拉一次（按发布 id 缓存），不随列表预拉，也不影向首屏请求数。
+ */
+const expandedReleaseId = ref<string | null>(null)
+const expandedDetail = ref<Release | null>(null)
+const expandedState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const expandedError = ref<string | null>(null)
+const detailCache = new Map<string, Release>()
+
+async function toggleTargets(release: Release, force = false): Promise<void> {
+  const id = release.id
+  if (!force && expandedReleaseId.value === id) {
+    expandedReleaseId.value = null
+    expandedDetail.value = null
+    expandedState.value = 'idle'
+    return
+  }
+  expandedReleaseId.value = id
+  expandedError.value = null
+  const cached = detailCache.get(id)
+  if (cached && !force) {
+    expandedDetail.value = cached
+    expandedState.value = 'ready'
+    return
+  }
+  expandedDetail.value = cached ?? null
+  expandedState.value = 'loading'
+  try {
+    const detail = await api.release(id)
+    detailCache.set(id, detail)
+    if (expandedReleaseId.value !== id) return
+    expandedDetail.value = detail
+    expandedState.value = 'ready'
+  } catch (caught) {
+    if (expandedReleaseId.value !== id) return
+    expandedError.value = errorMessage(caught, t('release.targets.loadFailed'))
+    expandedState.value = 'error'
+  }
+}
+
+/** 目标台数与进度合计对不上时，展开态顶部要提醒（不默默渲染一份矛盾的数据）。 */
+function targetsInconsistent(release: Release): boolean {
+  const targets = resolveReleaseTargetsSummary(release)
+  const progress = resolveReleaseProgress(release)
+  if (!targets || !progress.counts) return false
+  return targets.count > 0 && targets.count !== progress.counts.total
+}
 
 /**
  * 服务器标签命中情况：详情页额外拉一次 `GET /servers`（本页是这次请求的 owner）。
@@ -320,15 +373,27 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
               </p>
             </div>
           </header>
-          <p v-if="stats" class="ls-deploy__progress">
-            <span class="ls-tone--success">{{ stats.success }}</span> /
-            <span class="ls-tone--danger">{{ stats.failed }}</span> /
-            <span class="ls-tone--warning">{{ stats.active }}</span>
-            <span class="ls-deploy__muted">（{{ stats.total }}）</span>
-          </p>
+          <ReleaseProgress
+            v-if="latest"
+            variant="compact"
+            :release="latest"
+            :app-label="title"
+            :version="latest.version"
+            @retry="load(true)"
+          />
           <p v-if="releaseDurationSeconds(latest) !== null" class="ls-card__note">
             {{ t('appDetail.duration', { seconds: releaseDurationSeconds(latest) ?? 0 }) }}
           </p>
+          <!-- 卡片里只给摘要；全量目标服务器在发布详情，不给卡片再发一次请求 -->
+          <ReleaseTargets
+            v-if="latest"
+            mode="cell"
+            :targets="resolveReleaseTargetsSummary(latest)"
+            :expandable="false"
+            :detail-to="`/releases/${encodeURIComponent(latest.id)}`"
+            :app-label="title"
+            :version="latest.version"
+          />
           <div class="ls-card__actions">
             <RouterLink class="ls-btn ls-btn--small" :to="`/releases/${encodeURIComponent(latest.id)}`">
               {{ t('common.details') }}
@@ -363,32 +428,72 @@ async function submitRollback(targetReleaseId: string): Promise<void> {
                 <th scope="col">{{ t('releases.version') }}</th>
                 <th scope="col">{{ t('common.status') }}</th>
                 <th scope="col">{{ t('releases.progress') }}</th>
+                <th scope="col">{{ t('release.targets.label') }}</th>
                 <th scope="col">{{ t('releases.createdAt') }}</th>
                 <th scope="col" class="ls-deploy__actions-col">{{ t('common.actions') }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="release in releases" :key="release.id" class="ls-deploy__row">
-                <td class="ls-deploy__mono">v{{ release.version }}</td>
-                <td>
-                  <span class="ls-badge" :class="`ls-badge--${releaseStatusTone(release.status)}`">
-                    {{ t(releaseStatusLabelKey(release.status)) }}
-                  </span>
-                </td>
-                <td class="ls-deploy__progress">
-                  <span class="ls-tone--success">{{ releaseStats(release).success }}</span> /
-                  <span class="ls-tone--danger">{{ releaseStats(release).failed }}</span> /
-                  <span class="ls-tone--warning">{{ releaseStats(release).active }}</span>
-                </td>
-                <td>
-                  <span :title="formatDateTime(release.created_at)">{{ formatRelativeTime(release.created_at) }}</span>
-                </td>
-                <td class="ls-deploy__actions-col">
-                  <RouterLink class="ls-btn ls-btn--small" :to="`/releases/${encodeURIComponent(release.id)}`">
-                    {{ t('common.details') }}
-                  </RouterLink>
-                </td>
-              </tr>
+              <template v-for="release in releases" :key="release.id">
+                <tr class="ls-deploy__row">
+                  <td class="ls-deploy__mono">v{{ release.version }}</td>
+                  <td>
+                    <span class="ls-badge" :class="`ls-badge--${releaseStatusTone(release.status)}`">
+                      {{ t(releaseStatusLabelKey(release.status)) }}
+                    </span>
+                  </td>
+                  <td>
+                    <!-- 四态 + 总数与发布列表同组件同口径（不在这里自行折算） -->
+                    <ReleaseProgress
+                      variant="compact"
+                      :release="release"
+                      :app-label="title"
+                      :version="release.version"
+                      @retry="load(true)"
+                    />
+                  </td>
+                  <td>
+                    <ReleaseTargets
+                      mode="cell"
+                      :targets="resolveReleaseTargetsSummary(release)"
+                      :expanded="expandedReleaseId === release.id"
+                      :panel-id="`app-release-targets-${release.id}`"
+                      :app-label="title"
+                      :version="release.version"
+                      @toggle="toggleTargets(release)"
+                    />
+                  </td>
+                  <td>
+                    <span :title="formatDateTime(release.created_at)">{{ formatRelativeTime(release.created_at) }}</span>
+                  </td>
+                  <td class="ls-deploy__actions-col">
+                    <RouterLink class="ls-btn ls-btn--small" :to="`/releases/${encodeURIComponent(release.id)}`">
+                      {{ t('common.details') }}
+                    </RouterLink>
+                  </td>
+                </tr>
+                <tr
+                  v-if="expandedReleaseId === release.id"
+                  :id="`app-release-targets-${release.id}`"
+                  class="ls-deploy__row--targets"
+                >
+                  <td colspan="6">
+                    <ReleaseTargets
+                      mode="panel"
+                      :runs="expandedDetail?.runs ?? []"
+                      :total="expandedDetail?.runs.length || (resolveReleaseTargetsSummary(release)?.count ?? 0)"
+                      :loading="expandedState === 'loading'"
+                      :failed="expandedState === 'error'"
+                      :inconsistent="targetsInconsistent(release)"
+                      :app-label="title"
+                      :version="release.version"
+                      @toggle="toggleTargets(release)"
+                      @retry="toggleTargets(release, true)"
+                    />
+                    <p v-if="expandedError" class="ls-inline-error" role="alert">{{ expandedError }}</p>
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>

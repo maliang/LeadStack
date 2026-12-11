@@ -10,8 +10,29 @@ import { useCan } from '@/composables/useCan'
 import { useServerTagOptions } from '@/composables/useServerTagOptions'
 import { useI18n } from '@/i18n'
 import type { AppItem, CreateAppPayload, Release } from '@/lib/api'
-import { appScenario, appScenarioLabelKey, filterApps, releaseStatusLabelKey, releaseStatusTone } from '@/lib/deploy-domain'
-import { formatRelativeTime } from '@/lib/format'
+import {
+  appScenario,
+  appScenarioLabelKey,
+  filterApps,
+  releaseStatusLabelKey,
+  releaseStatusTone,
+} from '@/lib/deploy-domain'
+import { formatDateTime, formatRelativeTime } from '@/lib/format'
+
+/**
+ * 列表两列的降级判定（IDE-33）。
+ *
+ * 两列的数据都随应用列表一次返回，因此“拿不到”只有一种成因：后端没给这个字段
+ * （旧后端 / 契约未同步）。界面必须显示「—」，不能显示 0 或「暂无发布」——
+ * 那会把契约缺失静默掩盖成“这个应用真的没有服务器 / 没有发布”。
+ */
+function serverCountMissing(app: AppItem): boolean {
+  return app.server_count === null
+}
+
+function lastReleaseMissing(app: AppItem): boolean {
+  return !app.last_release_present
+}
 
 /**
  * 应用列表页（挂载在 AppShell 默认 slot → .ls-main__inner）。
@@ -36,6 +57,20 @@ const { apps, state, error, loaded, refresh, create, update, remove, writeBusy, 
 const keyword = ref('')
 const visibleApps = computed(() => filterApps(apps.value, keyword.value))
 const loading = computed(() => state.value === 'loading')
+
+/**
+ * 「服务器数」列头的口径说明是否展开。
+ *
+ * 用可聚焦按钮 + 行内说明，不只靠 title：触屏点不到 title，键盘也读不到。
+ */
+const serversHintOpen = ref(false)
+
+/** 服务器数列下方的小字：未绑定标签 / 标签命中 / 标签未命中 三种口径写清楚。 */
+function serverCountHint(app: AppItem): string {
+  if (app.server_tags.length === 0) return t('apps.servers.allVisible')
+  if (app.server_count === 0) return t('apps.servers.tagNoMatch')
+  return t('apps.servers.byTags', { tags: app.server_tags.join(', ') })
+}
 
 /**
  * 应用表单的「服务器标签」候选：本页是数据 owner，打开表单时按需拉一次（不轮询）。
@@ -199,8 +234,26 @@ const deleteDetails = computed(() => {
             <th scope="col">{{ t('apps.col.scenario') }}</th>
             <th scope="col">{{ t('apps.col.target') }}</th>
             <th scope="col">{{ t('apps.col.lastRelease') }}</th>
-            <th scope="col" class="ls-deploy__num">{{ t('apps.col.servers') }}</th>
+            <th scope="col" class="ls-deploy__num">
+              <span class="ls-deploy__col-head">
+                {{ t('apps.col.servers') }}
+                <button
+                  type="button"
+                  class="ls-deploy__col-info"
+                  :aria-label="t('apps.col.serversHint')"
+                  :aria-expanded="serversHintOpen"
+                  aria-controls="apps-servers-how-counted"
+                  @click="serversHintOpen = !serversHintOpen"
+                >
+                  <AppIcon name="info" size="0.875rem" />
+                </button>
+              </span>
+            </th>
             <th scope="col" class="ls-deploy__actions-col ls-deploy__actions-col--apps">{{ t('common.actions') }}</th>
+          </tr>
+          <!-- 口径说明写在这里而不是 title：键盘与触屏都要能读到「怎么算出来的」 -->
+          <tr v-if="serversHintOpen" class="ls-deploy__hint-row">
+            <td id="apps-servers-how-counted" colspan="6">{{ t('apps.servers.howCounted') }}</td>
           </tr>
         </thead>
         <tbody>
@@ -224,20 +277,56 @@ const deleteDetails = computed(() => {
             </td>
             <td>{{ t(appScenarioLabelKey(appScenario(app))) }}</td>
             <td class="ls-deploy__mono" :title="app.target_dir || app.root || ''">{{ app.target_dir || app.root || t('common.na') }}</td>
-            <td>
-              <span
-                v-if="app.last_release"
-                class="ls-badge"
-                :class="`ls-badge--${releaseStatusTone(app.last_release.status)}`"
-              >
-                v{{ app.last_release.version }} · {{ t(releaseStatusLabelKey(app.last_release.status)) }}
-              </span>
+            <td data-testid="apps-last-release">
+              <template v-if="app.last_release">
+                <span
+                  class="ls-badge"
+                  :class="`ls-badge--${releaseStatusTone(app.last_release.status)}`"
+                >
+                  v{{ app.last_release.version }} · {{ t(releaseStatusLabelKey(app.last_release.status)) }}
+                </span>
+                <span
+                  v-if="app.last_release.created_at"
+                  class="ls-deploy__ago"
+                  :title="formatDateTime(app.last_release.created_at)"
+                >
+                  {{ formatRelativeTime(app.last_release.created_at) }}
+                </span>
+              </template>
+              <!-- 字段缺失（旧后端）≠ 真的没发布：前者是「—」+ 不可用，后者是「暂无发布」 -->
+              <template v-else-if="lastReleaseMissing(app)">
+                <span class="ls-deploy__muted">{{ t('common.na') }}</span>
+                <span class="ls-deploy__ago">{{ t('apps.lastRelease.unavailable') }}</span>
+                <button
+                  type="button"
+                  class="ls-deploy__retry"
+                  :aria-label="t('apps.lastRelease.retryNamed', { name: app.name })"
+                  @click="refresh"
+                >
+                  <AppIcon name="refresh" size="0.875rem" />
+                </button>
+              </template>
               <span v-else class="ls-deploy__muted">{{ t('apps.noRelease') }}</span>
-              <span v-if="app.last_release && app.last_release.created_at" class="ls-deploy__ago">
-                {{ formatRelativeTime(app.last_release.created_at) }}
-              </span>
             </td>
-            <td class="ls-deploy__num">{{ app.server_count ?? 0 }}</td>
+            <td class="ls-deploy__num" data-testid="apps-server-count">
+              <!-- 牜不兜底成 0：数字拿不到就显示「—」+ 重试 -->
+              <template v-if="serverCountMissing(app)">
+                <span class="ls-deploy__muted">{{ t('common.na') }}</span>
+                <span class="ls-deploy__ago">{{ t('apps.servers.loadFailed') }}</span>
+                <button
+                  type="button"
+                  class="ls-deploy__retry"
+                  :aria-label="t('apps.servers.retryNamed', { name: app.name })"
+                  @click="refresh"
+                >
+                  <AppIcon name="refresh" size="0.875rem" />
+                </button>
+              </template>
+              <template v-else>
+                <span class="ls-deploy__count-num">{{ app.server_count }}</span>
+                <span class="ls-deploy__ago">{{ serverCountHint(app) }}</span>
+              </template>
+            </td>
             <td class="ls-deploy__actions-col ls-deploy__actions-col--apps">
               <div v-if="canWrite" class="ls-deploy__row-actions">
                 <button

@@ -76,6 +76,7 @@ const common: Record<string, string> = {
   'common.edit': 'Edit',
   'common.enabled': 'Enabled',
   'common.error': 'Operation failed',
+  'common.collapse': 'Collapse',
   'common.hours': 'h',
   'common.loading': 'Loading…',
   'common.minutes': 'min',

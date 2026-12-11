@@ -9961,3 +9961,361 @@ body.ls-scroll-locked {
 .ls-deploy__actions-col--apps .ls-deploy__row-actions {
   flex-wrap: nowrap;
 }
+
+/* -------------------------------------------------------------------------- */
+/* IDE-33：应用列表两列 + 应用详情的统一进度与目标服务器列                      */
+/*                                                                            */
+/* 颜色全部走语义 token（成功/失败/进行中/已取消），深色模式自动成立；数字一律   */
+/* tabular-nums，保证四态在行与行之间纵向对齐。                                */
+/* -------------------------------------------------------------------------- */
+
+/* 列头：服务器数右侧的口径说明按钮（可聚焦、可点按，不只靠 title）。 */
+.ls-deploy__col-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.ls-deploy__col-info {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ls-hit-size);
+  height: var(--ls-hit-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ls-radius-full);
+  background: none;
+  color: var(--ls-text-subtle);
+  cursor: pointer;
+}
+
+.ls-deploy__col-info:hover {
+  color: var(--ls-text);
+  background: var(--ls-surface-muted);
+}
+
+.ls-deploy__col-info:focus-visible {
+  outline: 2px solid var(--ls-primary);
+  outline-offset: 2px;
+}
+
+/* 口径说明行：表头下方一整行，展开时把「怎么算出来的」讲清楚。 */
+.ls-deploy__hint-row td {
+  padding: var(--ls-space-2) var(--ls-space-3);
+  border-bottom: 1px solid var(--ls-border);
+  background: var(--ls-surface-muted);
+  color: var(--ls-text-muted);
+  font: 400 var(--ls-text-2xs) / 1.6 var(--ls-font-sans);
+  white-space: normal;
+}
+
+/* 单元格内的降级重试：icon-only，但有带上下文的 aria-label。 */
+.ls-deploy__retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ls-hit-size);
+  height: var(--ls-hit-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ls-radius-full);
+  background: none;
+  color: var(--ls-text-subtle);
+  cursor: pointer;
+}
+
+.ls-deploy__retry:hover {
+  color: var(--ls-text);
+  background: var(--ls-surface-muted);
+}
+
+.ls-deploy__retry:focus-visible {
+  outline: 2px solid var(--ls-primary);
+  outline-offset: 2px;
+}
+
+.ls-deploy__count-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* 发布进度（ReleaseProgress.vue） */
+
+.ls-relprogress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ls-space-1);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-relprogress--compact {
+  align-items: flex-start;
+}
+
+.ls-relprogress__compact {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem;
+  margin: 0;
+  font: 500 var(--ls-text-sm) / 1.4 var(--ls-font-sans);
+}
+
+.ls-relprogress__sep {
+  color: var(--ls-text-subtle);
+}
+
+.ls-relprogress__num {
+  color: var(--ls-text);
+}
+
+/* 计数为 0 的段仍然显示（验收要求 3 / 1 / 0 / 1 完整可见），但压暗不抢眼。 */
+.ls-relprogress__num--zero {
+  color: var(--ls-text-subtle);
+}
+
+.ls-relprogress__num--success {
+  color: var(--ls-success);
+}
+
+.ls-relprogress__num--failed {
+  color: var(--ls-danger);
+}
+
+.ls-relprogress__num--active {
+  color: var(--ls-warning);
+}
+
+.ls-relprogress__num--canceled {
+  color: var(--ls-border-strong);
+}
+
+.ls-relprogress__total {
+  margin: 0;
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+}
+
+.ls-relprogress__label {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font: 500 var(--ls-text-xs) / 1.4 var(--ls-font-sans);
+}
+
+.ls-relprogress__bar {
+  display: flex;
+  gap: 1px;
+  width: 100%;
+  min-width: 6rem;
+  max-width: 12rem;
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: var(--ls-radius-full);
+  background: var(--ls-surface-muted);
+}
+
+.ls-relprogress__bar--detail {
+  max-width: none;
+  height: 0.5rem;
+}
+
+.ls-relprogress__seg {
+  height: 100%;
+  border-radius: var(--ls-radius-full);
+  transition: width var(--ls-duration, 200ms) ease;
+}
+
+.ls-relprogress__seg--success {
+  background: var(--ls-success);
+}
+
+.ls-relprogress__seg--failed {
+  background: var(--ls-danger);
+}
+
+.ls-relprogress__seg--active {
+  background: var(--ls-warning);
+}
+
+.ls-relprogress__seg--canceled {
+  background: var(--ls-border-strong);
+}
+
+.ls-relprogress__legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--ls-space-1) var(--ls-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 400 var(--ls-text-xs) / 1.5 var(--ls-font-sans);
+}
+
+.ls-relprogress__legend-item {
+  display: flex;
+  align-items: center;
+  gap: var(--ls-space-2);
+  min-width: 0;
+}
+
+.ls-relprogress__swatch {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--ls-radius-full);
+}
+
+.ls-relprogress__swatch--success {
+  background: var(--ls-success);
+}
+
+.ls-relprogress__swatch--failed {
+  background: var(--ls-danger);
+}
+
+.ls-relprogress__swatch--active {
+  background: var(--ls-warning);
+}
+
+.ls-relprogress__swatch--canceled {
+  background: var(--ls-border-strong);
+}
+
+.ls-relprogress__hint {
+  margin: 0;
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-2xs) / 1.5 var(--ls-font-sans);
+}
+
+.ls-relprogress--placeholder {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ls-space-2);
+}
+
+.ls-relprogress__placeholder {
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+}
+
+.ls-relprogress__skeleton {
+  width: 6rem;
+  height: 1rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-relprogress__seg {
+    transition: none;
+  }
+}
+
+/* 目标服务器（ReleaseTargets.vue） */
+
+.ls-reltargets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ls-space-1);
+  min-width: 0;
+}
+
+.ls-reltargets__count {
+  margin: 0;
+  color: var(--ls-text);
+  font: 500 var(--ls-text-sm) / 1.4 var(--ls-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-reltargets__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ls-reltargets__list--expanded {
+  gap: var(--ls-space-2);
+  max-height: 24rem;
+  overflow-y: auto;
+}
+
+.ls-reltargets__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ls-space-2);
+  min-width: 0;
+}
+
+.ls-reltargets__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ls-text);
+  font: 400 var(--ls-text-xs) / 1.4 var(--ls-font-sans);
+}
+
+/* 无名条目（已删除 / 范围外）用等宽 ID 兜底，视觉上与正常名称区分开。 */
+.ls-reltargets__name--id {
+  color: var(--ls-text-subtle);
+  font-family: var(--ls-font-mono);
+}
+
+.ls-reltargets__step {
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+  overflow-wrap: anywhere;
+}
+
+.ls-reltargets__more {
+  margin: 0;
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+}
+
+.ls-reltargets__toggle {
+  align-self: flex-start;
+}
+
+.ls-reltargets__placeholder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ls-space-2);
+  margin: 0;
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+}
+
+.ls-reltargets__skeleton {
+  width: 8rem;
+  height: 1rem;
+}
+
+.ls-reltargets--expanded {
+  gap: var(--ls-space-2);
+  padding: var(--ls-space-3);
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md);
+  background: var(--ls-surface);
+}
+
+.ls-reltargets__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ls-space-2);
+}
+
+/* 目标服务器行内展开行：不抢相邻行的鼠标态，避免整块像“被选中”。 */
+.ls-deploy__row--targets td {
+  padding: 0 var(--ls-space-3) var(--ls-space-3);
+  background: var(--ls-surface-muted);
+}
+
+.ls-deploy__row--targets:hover td {
+  background: var(--ls-surface-muted);
+}
