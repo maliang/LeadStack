@@ -761,6 +761,74 @@ func TestListReleasesFiltersByServerBeforeLimit(t *testing.T) {
 	}
 }
 
+// TestListReleasesOffsetPaginatesInSQL 固化 IDE-29 的分页契约：OFFSET/LIMIT 由 SQL
+// 执行，且排在范围 EXISTS 之后。
+//
+// 缺陷形态（修前）：handler 先按 limit 取库、再在 Go 里按 offset 切片。第 2 页把
+// 20 条的集合从下标 20 开始切，必然空页——has_more 说还有，翻过去什么都没有。
+func TestListReleasesOffsetPaginatesInSQL(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	base := NowMS()
+
+	// 12 条发布：rel-page-00 最新，rel-page-11 最早；相邻两条相隔 1 秒。
+	const total = 12
+	want := make([]string, 0, total)
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("rel-page-%02d", i)
+		want = append(want, id)
+		seedReleaseOnServer(t, st, id, "srv-page", base-int64(i)*1000)
+	}
+
+	// 逐页读（每页 5 条，多取 1 条由调用方负责）：无空页、无重复、无遗漏。
+	got := make([]string, 0, total)
+	for offset := 0; offset < total; offset += 5 {
+		page, err := st.ListReleases(ctx, ReleaseFilter{Limit: 6, Offset: offset})
+		if err != nil {
+			t.Fatalf("分页查询 offset=%d 失败: %v", offset, err)
+		}
+		if len(page) == 0 {
+			t.Fatalf("offset=%d 返回空页（第 2 页起恒空的回归）", offset)
+		}
+		limit := 5
+		if len(page) < limit {
+			limit = len(page)
+		}
+		for _, rel := range page[:limit] {
+			got = append(got, rel.ID)
+		}
+	}
+	if len(got) != total {
+		t.Fatalf("逐页合计期望 %d 条，实际 %d 条: %v", total, len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 条期望 %s，实际 %s（全量 %v）", i, want[i], got[i], got)
+		}
+	}
+
+	// 超出总数：空页，不是错误、也不是回退到第一页。
+	beyond, err := st.ListReleases(ctx, ReleaseFilter{Limit: 6, Offset: total})
+	if err != nil {
+		t.Fatalf("offset 超出总数不应报错: %v", err)
+	}
+	if len(beyond) != 0 {
+		t.Fatalf("offset 超出总数应返回空页，实际 %v", releaseIDs(beyond))
+	}
+
+	// 偏移作用在「范围过滤之后」：范围内只有 2 条时，offset=1 取到的是范围内第 2 条，
+	// 而不是全局第 2 条。
+	seedReleaseOnServer(t, st, "rel-scope-a", "srv-scope", base)
+	seedReleaseOnServer(t, st, "rel-scope-b", "srv-scope", base-1000)
+	second, err := st.ListReleases(ctx, ReleaseFilter{Limit: 2, Offset: 1, ServerIDs: []string{"srv-scope"}})
+	if err != nil {
+		t.Fatalf("范围分页查询失败: %v", err)
+	}
+	if len(second) != 1 || second[0].ID != "rel-scope-b" {
+		t.Fatalf("范围内 offset=1 期望 [rel-scope-b]，实际 %v", releaseIDs(second))
+	}
+}
+
 // releaseIDs 返回发布 ID 切片，便于断言失败时打印。
 func releaseIDs(releases []Release) []string {
 	out := make([]string, 0, len(releases))

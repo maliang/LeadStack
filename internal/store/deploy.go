@@ -831,6 +831,9 @@ type ReleaseFilter struct {
 	AppID  string
 	Status string
 	Limit  int
+	// Offset 跳过前 N 条（分页偏移）。分页必须由 SQL 做：先由 WHERE 把范围/筛选
+	// 收窄，再 OFFSET/LIMIT 截断，同一顺序不能反过来（IDE-29）。
+	Offset int
 	// ServerIDs 只保留「目标服务器（release_runs）与本集合有交集」的发布；nil 表示不限。
 	//
 	// 关键：范围过滤必须与 LIMIT 在同一条 SQL 里、且排在 LIMIT 之前。先在 Go 里取
@@ -870,8 +873,8 @@ func (s *Store) ListReleases(ctx context.Context, f ReleaseFilter) ([]Release, e
 			args = append(args, id)
 		}
 	}
-	query += ` ORDER BY releases.created_at DESC, releases.id DESC LIMIT ?`
-	args = append(args, f.Limit)
+	query += ` ORDER BY releases.created_at DESC, releases.id DESC LIMIT ? OFFSET ?`
+	args = append(args, f.Limit, f.Offset)
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
