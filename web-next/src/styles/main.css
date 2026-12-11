@@ -9569,6 +9569,204 @@ body.ls-scroll-locked {
   list-style: none;
 }
 
+/* ---------- 备份执行历史（ServerDatabaseBackupTab） ---------- */
+
+/* 历史是配置卡片内的独立区块：虚线分隔，让「历史失败不影响配置表单」在视觉上也成立。 */
+.ls-dbhistory {
+  margin-top: var(--ls-space-3);
+  padding-top: var(--ls-space-2);
+  border-top: 1px dashed var(--ls-border);
+}
+
+.ls-dbhistory__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ls-space-2);
+}
+
+.ls-dbhistory__heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ls-dbhistory__title {
+  margin: 0;
+  color: var(--ls-text);
+  font: 600 var(--ls-text-sm) / 1.4 var(--ls-font-sans);
+}
+
+.ls-dbhistory__scroll {
+  overflow-x: auto;
+}
+
+.ls-dbhistory__table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 var(--ls-text-xs) / 1.5 var(--ls-font-sans);
+}
+
+.ls-dbhistory__table th {
+  padding: var(--ls-space-1) var(--ls-space-2);
+  color: var(--ls-text-subtle);
+  font: 500 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--ls-border);
+}
+
+.ls-dbhistory__cell {
+  padding: var(--ls-space-1) var(--ls-space-2);
+  vertical-align: top;
+  border-bottom: 1px solid var(--ls-border);
+}
+
+.ls-dbhistory__row:last-child .ls-dbhistory__cell {
+  border-bottom: 0;
+}
+
+.ls-dbhistory__time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-dbhistory__running {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ls-space-1);
+  color: var(--ls-warning);
+  white-space: nowrap;
+}
+
+.ls-dbhistory__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ls-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ls-dbhistory__file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ls-space-1);
+}
+
+.ls-dbhistory__fileName {
+  font-family: var(--ls-font-mono);
+  font-size: var(--ls-text-2xs);
+  overflow-wrap: anywhere;
+}
+
+.ls-dbhistory__muted {
+  color: var(--ls-text-subtle);
+}
+
+.ls-dbhistory__cleanedHint {
+  margin: var(--ls-space-1) 0 0;
+}
+
+.ls-dbhistory__reasonCell {
+  max-width: 20rem;
+}
+
+/* 失败原因默认单行截断，「展开全部」看全文（换行不截断）。 */
+.ls-dbhistory__reason {
+  margin: 0 0 var(--ls-space-1);
+  color: var(--ls-danger);
+  overflow-wrap: anywhere;
+}
+
+.ls-dbhistory__reason--collapsed {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+
+.ls-dbhistory__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ls-space-1);
+  padding: var(--ls-space-2);
+  border: 1px dashed var(--ls-border);
+  border-radius: var(--ls-radius-md);
+  background: var(--ls-surface-muted);
+}
+
+.ls-dbhistory__emptyTitle {
+  margin: 0;
+  color: var(--ls-text);
+  font: 500 var(--ls-text-xs) / 1.4 var(--ls-font-sans);
+}
+
+.ls-dbhistory__pager {
+  flex-direction: column;
+  align-items: flex-end;
+  margin-top: var(--ls-space-2);
+}
+
+/* 窄宽（最坏基准 320px）：历史表转卡片，不横向滚动、不重叠 */
+@media (max-width: 760px) {
+  .ls-dbhistory__scroll {
+    overflow: visible;
+  }
+
+  .ls-dbhistory__table,
+  .ls-dbhistory__table tbody,
+  .ls-dbhistory__table tr,
+  .ls-dbhistory__table td {
+    display: block;
+    width: 100%;
+  }
+
+  .ls-dbhistory__table thead {
+    display: none;
+  }
+
+  .ls-dbhistory__row {
+    margin-bottom: var(--ls-space-2);
+    padding: var(--ls-space-1) var(--ls-space-2);
+    border: 1px solid var(--ls-border);
+    border-radius: var(--ls-radius-md);
+    background: var(--ls-surface);
+  }
+
+  .ls-dbhistory__cell {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ls-space-2);
+    padding: var(--ls-space-1) 0;
+    border-bottom: 0;
+  }
+
+  .ls-dbhistory__cell::before {
+    content: attr(data-label);
+    flex: 0 0 5.5rem;
+    color: var(--ls-text-subtle);
+    font: 400 var(--ls-text-2xs) / 1.4 var(--ls-font-sans);
+  }
+
+  .ls-dbhistory__cell > * {
+    min-width: 0;
+  }
+
+  .ls-dbhistory__reasonCell {
+    max-width: none;
+  }
+
+  .ls-dbhistory__pager {
+    align-items: stretch;
+  }
+}
+
 .ls-table__sort {
   padding: 0;
   border: 0;
