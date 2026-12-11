@@ -507,6 +507,7 @@ func (d *Dispatcher) FailServer(serverID string, cause error) // 连接断开时
 | POST | `/checks/{id}/run` | 立即对全部目标执行一次 → `{results:[{server_id,ok,latency_ms,message}]}` |
 | GET | `/checks/{id}/results` | `?server_id=&from=&to=&limit=` → 结果时间线（默认最近 100 条） |
 | GET | `/checks/summary` | `{total,up,down,unknown,checks:[...]}` 供总览页 |
+| GET | `/checks/presets` | 检测项预设清单（nginx / mysql / redis / 自定义应用），权限 `check.read`，见 §15.2 |
 | GET | `/servers/{id}/checks` | 该服务器适用的检测项 + 最近结果 + 状态 |
 
 **创建 body**：`{name,kind,target,interval_s,timeout_s,params?,server_ids?}`。
@@ -531,6 +532,32 @@ func (d *Dispatcher) FailServer(serverID string, cause error) // 连接断开时
 `POST /checks/{id}/run` → `{results:[{server_id,ok,latency_ms,status_code,message}],summary:{ok,failed}}`，**results 顺序与 GET /checks 的 `server_ids` 一致**。
 `GET /checks/{id}/results` 与 `GET /servers/{id}/checks` 均返回**数组**（后者元素同上，但 state/availability_24h/last_result 是**该服务器视角**）。
 单元格语义：`status_code` 仅 http 有意义；`message` 失败时必有值、成功时可为空。
+
+### 15.2 检测项预设（`GET /checks/presets`）
+
+预设是**后端下发**的静态契约（不是前端常量），权限 `check.read`（无 `check.write` 也能读，前端据此给权限说明）。响应 `{data:[…]}`：
+
+```json
+[{ "key":"nginx", "name":"Nginx", "name_en":"Nginx", "note":"…",
+   "checks":[
+     {"kind":"process","target":"nginx","timeout_s":10,"params":{"min_count":1},
+      "target_from_server":false,"requires_target":false,"optional":false,
+      "alternatives":[],"note":"Nginx master/worker 进程"},
+     {"kind":"tcp","target":"","port":80,"timeout_s":10,"params":{},
+      "target_from_server":true,"requires_target":false,"optional":true,"note":"HTTP 端口（可选）"}
+   ]}]
+```
+
+字段语义：
+
+- `target_from_server=true`：该条 tcp 检测**不含主机地址**，前端必须用「当前服务器地址 + `port`」拼成 `host:port` 再提交（预设不写死任何真实 IP/主机名）。
+- `requires_target=true`：用户必须填写 `target`（自定义应用的进程名）。
+- `optional=true`：默认不勾选，用户按需追加（端口检测）。
+- `alternatives`：同一进程检测可替换的 target 候选（不同发行版进程名不同）。
+- `timeout_s` / `params`：默认值，全部可被用户覆盖；预设只填默认值，不覆盖用户已输入内容。
+- 绑定的服务器：预设**不改变**创建契约——提交时走 `POST /checks`，用 `server_ids` 单元素绑定当前服务器即可（服务端不新增 `server_id` 便捷字段，避免两个真值来源）。
+
+预设清单的唯一定义处是 `internal/api/check_presets.go`；`TestCheckPresetsAcceptedByChecker` 逐条走 API 校验与真实 checker 探测，防止清单漂移。
 
 ## 16. 数据库迁移 `0004_checks.sql`
 
