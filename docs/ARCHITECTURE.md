@@ -2698,7 +2698,7 @@ args = append(args, limit)
 - `internal/store/deploy.go`：`ReleaseFilter.ServerIDs`（`internal/store/deploy.go:560`）——`nil` = 不限（全局范围）、空切片 = 范围为空；`:582` 在 `WHERE` 追加
   `AND EXISTS (SELECT 1 FROM release_runs rr WHERE rr.release_id = releases.id AND rr.server_id IN (?,…))`，占位符按 `len(ServerIDs)` 生成、参数排在 `LIMIT` 参数之前，`:587` 才是 `ORDER BY created_at DESC, id DESC LIMIT ?`；`len == 0` 时不拼条件，**绝不会生成 `IN ()`**。
 - 为什么是 `EXISTS` 而不是 `JOIN release_runs`：一条发布有多条 run，`JOIN` 会把同一发布复制成多行，排序与 `LIMIT` 的语义随之被破坏，还得再 `DISTINCT` 兜回来。`EXISTS` 只回答「有没有一条 run 命中范围」，行的粒度不变。`release_runs` 上已有 `idx_release_runs_lookup(release_id, status)`，`EXISTS` 走该索引前缀，**没有新迁移**。
-- `internal/api/handlers_deploy.go`（`handleListReleases`，`:841`）：范围来自 `allowedServerIDList`（与告警概览同一可见性来源）；非全局且集合为空时**直接返回 200 空页**（带完整 `page` meta），不查库、不 404/403——空范围是「没有数据」，不是「越权」；`release_runs` 交集复核保留作**兜底**，覆盖「SQL 过滤被误删/改坏」与「请求中途范围变化」两种情况。
+- `internal/api/handlers_deploy.go`（`handleListReleases`，`:841`）：范围来自 `allowedServerIDList`（与告警概览同一可见性来源）；非全局且集合为空时**直接返回 200 空页**（带完整 `page` meta），不查库、不 404/403——空范围是「没有数据」，不是「越权」；`release_runs` 交集复核保留作**兜底**（仅不分页路径），覆盖「SQL 过滤被误删/改坏」与「请求中途范围变化」两种情况；分页路径不做内存过滤——OFFSET 已在 SQL 生效，再丢一行就会让页边界错位与 `next_cursor` 失真。
 
 **`GET /alerts`**
 
@@ -2724,7 +2724,9 @@ args = append(args, limit)
 
 ### 66.4 对外可观测变化：游标语义从「全局窗口偏移」变成「过滤后集合偏移」
 
-- 分页实现：`cursor` 是不透明偏移量（`internal/api/audit.go` 的 `parsePage` / `encodeCursor`，`p:<offset>` 的 base64）；`fetchLimit = offset + limit + 1`（多取 1 条判断 `has_more`）；`window` 在结果上切出当前页。
+- 分页实现：`cursor` 是不透明偏移量（`internal/api/audit.go` 的 `parsePage` / `encodeCursor`，`off:<offset>` 的 base64）。`/releases` 已把偏移下推到 SQL（`ReleaseFilter.Offset`，`LIMIT ? OFFSET ?` 排在范围 `EXISTS` 之后），只多取 1 条判断 `has_more`（`limit + 1`，不再取 `offset + limit + 1` 再在内存切片）；其余列表仍走 `fetchLimit = offset + limit + 1` + `window` 的旧姿势。
+- `/releases` 的页大小契约：默认 20、上限 50（`releasePageDefault` / `releasePageMax`），`limit` 参数保留并兼容旧调用，只有 `cursor` 没有 `limit` 时按默认页大小翻页；不传任何分页参数时仍是 `{data:[...]}`，行数上限沿用 `releaseListDefault`（100）。
+- 翻过界（`offset` 超出总数）是 `200` + 空页 + `has_more=false`，**不**带 `empty_reason`：`empty_reason` 只对第一页归因，否则正常翻到底会被误报成「授权范围内暂无发布」。
 - **修前**：`offset` 落在**全局窗口**上，范围过滤发生在切片之后 ⇒ 范围用户可能拿到 `data: []` 或明显偏短的页，`has_more` / `next_cursor` 也不反映他自己范围内的剩余。
 - **修后**：`offset` 落在**范围过滤之后的集合**上 ⇒ 每页都是「我范围内第 `offset` 条起的 `limit` 条」，只有最后一页会短；`has_more` / `next_cursor` 反映的是范围内的剩余。
 - 这是**修正后的正确语义，不是回归**。客户端无需改动：`cursor` 本就不持久化、按偏移解释，换页重取即可；若某个外部脚本硬编码了「第 N 页一定满页」的假设，那它依赖的正是被修掉的错误语义。

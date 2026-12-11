@@ -34,6 +34,13 @@ const (
 	maxTemplateContent   = 256 << 10
 	releaseListDefault   = 100
 	releaseListMax       = 500
+	// 发布列表分页契约（IDE-29）：默认页大小 20、上限 50。
+	//
+	// 与通用 parsePage 的 1-500 分开：发布列表每次都要带 runs_summary 与 targets
+	// 摘要（两次聚合查询），页开太大既拖慢首屏也撑大响应；前端按「加载更多」翻页。
+	// releaseListDefault/releaseListMax 仍供「不分页」路径使用，保证零回归。
+	releasePageDefault   = 20
+	releasePageMax       = 50
 	releaseLogsDefault   = 1000
 	releaseLogsMax       = 5000
 	deployMaxConcurrency = 64
@@ -1304,35 +1311,34 @@ func isBodyTooLarge(err error) bool {
 
 // ------------------------------------------------ 发布 ------------------------------------------------
 
+// releasePageParams 解析发布列表的 ?limit=&cursor=。
+//
+// 与通用 parsePage 的差别只有两点：只有 cursor 也算分页（页大小回落到 20），以及
+// 页大小上限是 50。cursor 的编解码复用同一份实现（不透明字符串，客户端不应解析）。
+func releasePageParams(r *http.Request) (pageParams, error) {
+	return parsePageValues(r.URL.Query().Get("limit"), r.URL.Query().Get("cursor"), releasePageDefault, releasePageMax)
+}
+
 // handleListReleases 处理 GET /api/v1/releases。
 func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
-	limit := releaseListDefault
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, codeInvalidArgument, "limit 必须是正整数")
-			return
-		}
-		if v > releaseListMax {
-			v = releaseListMax
-		}
-		limit = v
-	}
-	params, perr := parsePage(r)
+	params, perr := releasePageParams(r)
 	if perr != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, perr.Error())
 		return
 	}
+	// 分页时多取 1 条判断 has_more：比「先 COUNT 再取页」少一次查询，也不会在并发
+	// 写入时出现「说有下一页、翻过去是空页」。OFFSET 必须下推到 SQL，不能取完再切。
+	fetchLimit := releaseListDefault
+	offset := 0
 	if params.Paged {
-		limit = params.fetchLimit(releaseListDefault)
-		if limit > releaseListMax {
-			limit = releaseListMax
-		}
+		fetchLimit = params.Limit + 1
+		offset = params.Offset
 	}
 	filter := store.ReleaseFilter{
 		AppID:  strings.TrimSpace(r.URL.Query().Get("app_id")),
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
-		Limit:  limit,
+		Limit:  fetchLimit,
+		Offset: offset,
 	}
 	// 范围过滤下沉到 SQL：必须让 LIMIT 作用在「目标服务器 ∩ 调用者范围」之后。
 	// 否则范围用户只看得到全局最新 N 条，自己那条更早的发布被截掉，前端会误报
@@ -1360,10 +1366,13 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	if releases == nil {
 		releases = []store.Release{}
 	}
-	// 兜底：SQL 已按范围过滤，这里再按 release_runs 交集复核一次（契约 §53.3）。
-	// 保留它不是冗余——它同时覆盖「SQL 过滤被误删/改坏」与「范围在请求中途变化」两种
-	// 情况，代价只是一次按需查询，只在非全局范围且结果非空时才发生。
-	if !a.scopeIsAll(r) && len(releases) > 0 {
+	// 兜底复核（契约 §53.3）只在 **不分页** 路径保留：SQL 已按范围过滤，这里再按
+	// release_runs 交集复核一次，覆盖「SQL 过滤被误删」与「范围在请求中途变化」。
+	//
+	// 分页路径不做内存过滤：OFFSET 已经在 SQL 里生效，若这里再丢一行，页边界就会
+	// 错位——既会漏掉本该返回的行，也会让 next_cursor 变成幻觉。分页路径的范围把关
+	// 完全由同一条 SQL 的 EXISTS 承担（api_releases_scope_test.go 逐页加固）。
+	if !params.Paged && !a.scopeIsAll(r) && len(releases) > 0 {
 		ids := make([]string, 0, len(releases))
 		for _, rel := range releases {
 			ids = append(ids, rel.ID)
@@ -1384,17 +1393,28 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	// 空集归因：受限账号拿到空列表时，「范围为空」与「范围里确实没有发布」在响应上
 	// 必须能区分（IDE-11 归因 D1）。只有「受限范围 + 没有任何业务筛选条件」才把空集
 	// 归因到范围上；调用方自己加了 app_id/status 时，空列表的解释权在调用方。
-	if len(releases) == 0 && scopeRestricted && filter.AppID == "" && filter.Status == "" {
+	//
+	// 且只对第一页归因：翻过界（offset 超出总数）得到的空页必须与「本页没有数据」
+	// 一致，否则前端会把正常的最后一页误报成「授权范围内暂无发布」。
+	firstPage := !params.Paged || params.Offset == 0
+	if len(releases) == 0 && scopeRestricted && firstPage && filter.AppID == "" && filter.Status == "" {
 		_, _, meta := params.window(0)
 		writeReleaseList(w, params, []store.Release{}, meta, releaseEmptyReasonScopeNoMatch)
 		return
 	}
-	start, end, meta := params.window(len(releases))
-	if !params.Paged {
-		start, end = 0, len(releases)
+	// 多取的那 1 条只用于判断 has_more，不进入响应。
+	hasMore := false
+	if params.Paged && len(releases) > params.Limit {
+		hasMore = true
+		releases = releases[:params.Limit]
+	}
+	meta := pageMeta{}
+	if hasMore {
+		// 下一页的偏移 = 本页开头 + 本页实际条数，未分页时不会走到这里。
+		meta = pageMeta{HasMore: true, NextCursor: encodeCursor(params.Offset + len(releases))}
 	}
 	// 摘要只在本页（已经过范围过滤）的集合上计算：发布条数再多，聚合也只是一次批量查询。
-	items, lerr := a.releaseListItems(r, releases[start:end])
+	items, lerr := a.releaseListItems(r, releases)
 	if lerr != nil {
 		a.internalError(w, r, lerr)
 		return

@@ -61,17 +61,33 @@ type pageParams struct {
 // **关键约定**：不传 limit 时 Paged=false，调用方必须保持原有 `{data:[...]}` 数组响应
 // （既有 166 项验收依赖这个形状）。
 func parsePage(r *http.Request) (pageParams, error) {
-	rawLimit := strings.TrimSpace(r.URL.Query().Get("limit"))
-	rawCursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-	if rawLimit == "" {
+	return parsePageValues(r.URL.Query().Get("limit"), r.URL.Query().Get("cursor"), 0, paginationMaxLimit)
+}
+
+// parsePageValues 是 parsePage 的通用实现，供需要不同默认值/上限的列表复用。
+//
+// defaultLimit 为 0 时保持 parsePage 的历史语义：不传 limit 就是**不分页**，此时
+// cursor 即使给了也被忽略（既有调用方的响应形状依赖这一点）。defaultLimit > 0 时
+// 「只传 cursor」也算分页，页大小回落到 defaultLimit——否则客户端翻到第 2 页时
+// 一旦不再重复传 limit，响应会悄悄退化成非分页形状。
+//
+// maxLimit > 0 时超出上限的值按上限截断（不报错），与 parsePage 原来的行为一致。
+func parsePageValues(rawLimit, rawCursor string, defaultLimit, maxLimit int) (pageParams, error) {
+	rawLimit = strings.TrimSpace(rawLimit)
+	rawCursor = strings.TrimSpace(rawCursor)
+	if rawLimit == "" && (rawCursor == "" || defaultLimit <= 0) {
 		return pageParams{Paged: false}, nil
 	}
-	limit, err := strconv.Atoi(rawLimit)
-	if err != nil || limit < paginationMinLimit {
-		return pageParams{}, errPage("limit 必须是 1-500 的整数")
+	limit := defaultLimit
+	if rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < paginationMinLimit {
+			return pageParams{}, errPage("limit 必须是 1-500 的整数")
+		}
+		limit = v
 	}
-	if limit > paginationMaxLimit {
-		limit = paginationMaxLimit
+	if maxLimit > 0 && limit > maxLimit {
+		limit = maxLimit
 	}
 	offset := 0
 	if rawCursor != "" {
