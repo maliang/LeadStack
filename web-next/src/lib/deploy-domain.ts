@@ -1,4 +1,13 @@
-import type { AppItem, CreateAppPayload, HealthcheckProbe, Release, ReleaseStatus, Server } from './api'
+import type {
+  AppItem,
+  CreateAppPayload,
+  HealthcheckProbe,
+  Release,
+  ReleaseRun,
+  ReleaseStatus,
+  ReleaseTargetPreview,
+  Server,
+} from './api'
 
 /**
  * 发布域纯函数：筛选、状态映射、表单校验。
@@ -351,7 +360,11 @@ export interface ReleaseStats {
 }
 
 export function releaseStats(release: Release): ReleaseStats {
-  const runs = release.runs ?? []
+  return countRuns(release.runs ?? [])
+}
+
+/** 按 run 明细逐条统计四态（`releaseStats` 与进度降级路径共用的唯一实现）。 */
+export function countRuns(runs: readonly ReleaseRun[]): ReleaseStats {
   let success = 0
   let failed = 0
   let active = 0
@@ -363,6 +376,118 @@ export function releaseStats(release: Release): ReleaseStats {
     else active += 1
   }
   return { success, failed, active, canceled, total: runs.length }
+}
+
+/* ---------------------- 发布进度：一处算、多处读 ---------------------- */
+
+/**
+ * 进度值的来源。
+ *
+ * - `summary`：后端 `runs_summary`（列表接口）——唯一权威来源；
+ * - `runs`：响应里没有聚合字段但有 run 明细（发布详情 / 旧后端），逐条统计并**标注**来源，
+ *   不把它当成与后端一致的口径静默使用；
+ * - `none`：两者都没有，界面给「—」占位，**绝不显示 0**。
+ */
+export type ReleaseProgressSource = 'summary' | 'runs' | 'none'
+
+export interface ResolvedReleaseProgress {
+  /** 四态计数；拿不到时为 null（调用方渲染占位，不渲染 0） */
+  counts: ReleaseStats | null
+  source: ReleaseProgressSource
+  /** 字段齐全且四态之和恒等于 total；不成立时界面走「数据不一致」态 */
+  consistent: boolean
+}
+
+/**
+ * 发布进度的唯一判定（紧凑与展开形态、应用详情与发布列表共用）。
+ *
+ * 优先级：后端聚合 > run 明细 > 无。聚合字段在时先校验"四态之和 = total"，
+ * 不成立就不渲染分段条（脏数据下宁可显示「—」，也不能画一条自相矛盾的进度）。
+ */
+export function resolveReleaseProgress(
+  release: Pick<Release, 'runs_summary' | 'runs'>,
+): ResolvedReleaseProgress {
+  const summary = release.runs_summary ?? null
+  if (summary && summary.total > 0) {
+    const counts: ReleaseStats = {
+      success: summary.success,
+      failed: summary.failed,
+      active: summary.active,
+      canceled: summary.canceled,
+      total: summary.total,
+    }
+    return { counts, source: 'summary', consistent: sumOfCounts(counts) === counts.total }
+  }
+  // total=0 的聚合与"没给字段"一样都属于"没有进度数据"：刚创建的发布 run 全 pending
+  // 时后端也会给出 total>0，因此走不到这里。
+  const runs = release.runs ?? []
+  if (runs.length > 0) {
+    const counts = countRuns(runs)
+    return { counts, source: 'runs', consistent: sumOfCounts(counts) === counts.total }
+  }
+  return { counts: null, source: 'none', consistent: false }
+}
+
+function sumOfCounts(counts: ReleaseStats): number {
+  return counts.success + counts.failed + counts.active + counts.canceled
+}
+
+/** 四态占比（整数百分比，允许合计 99/101：不做「补差」以免篡改事实）。 */
+export function releaseProgressPercents(counts: ReleaseStats): ReleaseStats {
+  const total = counts.total > 0 ? counts.total : 1
+  const pct = (n: number): number => Math.round((n / total) * 100)
+  return {
+    success: pct(counts.success),
+    failed: pct(counts.failed),
+    active: pct(counts.active),
+    canceled: pct(counts.canceled),
+    total: 100,
+  }
+}
+
+/* ---------------------- 目标服务器 ---------------------- */
+
+export interface ResolvedReleaseTargets {
+  /** 目标服务器总台数（后端 target_count） */
+  count: number
+  /** 前几台摘要（列表只回 3 台；全量在发布详情的 runs 里） */
+  preview: ReleaseTargetPreview[]
+  /** 总数 > 预览条数：需要「展开全部 N 台」 */
+  truncated: boolean
+  /** 预览里存在无名条目（服务器已删除 / 授权范围外），需用 ID 兜底 */
+  hasUnknownName: boolean
+}
+
+/**
+ * 目标服务器摘要归一；字段缺失（旧后端）返回 null，调用方显示「—」而不是「0 台」。
+ *
+ * `target_count = 0` 是合法空态（发布确实没有目标服务器），与"拿不到"分开处理。
+ */
+export function resolveReleaseTargetsSummary(
+  release: Pick<Release, 'targets'>,
+): ResolvedReleaseTargets | null {
+  const targets = release.targets
+  if (!targets) return null
+  const preview = targets.servers.slice()
+  return {
+    count: targets.target_count,
+    preview,
+    truncated: targets.target_count > preview.length,
+    hasUnknownName: preview.some((target) => target.server_name.trim() === ''),
+  }
+}
+
+/** 目标服务器显示名：无名（已删除 / 范围外）时用 ID 兜底，绝不渲染空白。 */
+export function releaseTargetLabel(target: Pick<ReleaseTargetPreview, 'server_id' | 'server_name'>): string {
+  const name = target.server_name.trim()
+  return name !== '' ? name : target.server_id
+}
+
+/** 目标服务器条目是否只有 ID（已删除或范围外，不可点击）。 */
+export function releaseTargetNameMissing(
+  target: Pick<ReleaseTargetPreview, 'server_name'>,
+): boolean {
+  return target.server_name.trim() === ''
 }
 
 /** app_id → 应用名：列表页一次拉取应用列表后建表复用，避免每行发一次请求。 */

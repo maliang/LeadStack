@@ -968,13 +968,27 @@ export interface AppItem {
   redacted: boolean
   /** 后端可能聚合出的统计；缺失时前端用 releases 列表本地折算 */
   release_count: number
-  server_count: number
+  /**
+   * 服务器数：后端按「绑定标签命中（OR）/ 未绑定=可见服务器总数」口径计算。
+   * **null = 响应里没有这个字段**（旧后端）：界面必须显示「—」+ 重试，
+   * 不能兜底成 0——「没有服务器」与「拿不到数字」是两回事。
+   */
+  server_count: number | null
   /**
    * 应用绑定的服务器标签（迁移 0020）：多标签为 OR，目标服务器持任一标签即匹配。
    * 空数组 = 未绑定，发布范围为全部服务器；字段缺失一律按空数组处理。
    */
   server_tags: string[]
+  /** 最新一次发布的摘要；null = 确实没有发布（或旧后端没给，见 last_release_present） */
   last_release: Release | null
+  /**
+   * 响应里是否出现过 `last_release` 字段。
+   *
+   * 用来区分两种“空”：字段存在但为 null = 这个应用确实还没发布（显示「暂无发布」）；
+   * 字段缺失 = 后端太旧（显示「—」+「最近发布不可用」）。合并成一种会把契约缺失
+   * 静默掩盖成“没发布”，这正是本次要修的缺陷。
+   */
+  last_release_present: boolean
 }
 
 export interface DeployTemplate {
@@ -1009,6 +1023,38 @@ export interface ReleaseRun {
   finished_at: number | null
 }
 
+/**
+ * 一次发布的目标服务器执行结果聚合（后端 `runs_summary`）。
+ *
+ * 五段之和恒等于 `total`：pending/running 归入 `active`，success / failed / canceled
+ * 各自独立成段。取消态必须单列——它既不是“还在跑”，也不是用户眼里的失败。
+ */
+export interface ReleaseRunsSummary {
+  success: number
+  failed: number
+  active: number
+  canceled: number
+  total: number
+}
+
+/**
+ * 目标服务器摘要里的一条（列表只回前 3 台）。
+ *
+ * `server_name` 为空串有两种含义：服务器已删除，或该服务器在调用者授权范围外
+ * （后端只收窄名称、不收窄计数）。两种情况都只能显示 ID + 降级说明。
+ */
+export interface ReleaseTargetPreview {
+  server_id: string
+  server_name: string
+  status: ReleaseStatus
+}
+
+/** 目标服务器摘要：总数 + 前几台（全量在发布详情的 runs 里）。 */
+export interface ReleaseTargets {
+  target_count: number
+  servers: ReleaseTargetPreview[]
+}
+
 export interface Release {
   id: string
   app_id: string
@@ -1031,6 +1077,15 @@ export interface Release {
   /** 灰度观察期（秒） */
   hold_seconds: number | null
   runs: ReleaseRun[]
+  /**
+   * 列表接口附加的四态进度聚合；**null = 旧后端没给这个字段**。
+   *
+   * 有它就以它为准（同一份事实一处算、多处读）；没有时界面降级为「—」+ 说明，
+   * 或用 `runs` 逐条统计并标注来源，绝不静默显示 0/0/0。
+   */
+  runs_summary: ReleaseRunsSummary | null
+  /** 列表接口附加的目标服务器摘要；null = 旧后端没给这个字段。 */
+  targets: ReleaseTargets | null
 }
 
 export interface ReleaseLogEntry {
@@ -2225,6 +2280,47 @@ export function normalizeRelease(input: unknown): Release {
     canary_count: toNumber(raw.canary_count),
     hold_seconds: toNumber(raw.hold_seconds),
     runs,
+    runs_summary: normalizeRunsSummary(raw.runs_summary),
+    targets: normalizeReleaseTargets(raw.targets),
+  }
+}
+
+/**
+ * 四态进度聚合归一：字段缺失（旧后端）返回 null，而不是全 0。
+ *
+ * 全 0 会被界面当成「一次发布打了 0 台」，与真正的「拿不到进度」混淆；
+ * 缺失时调用方必须走降级分支（占位 + 说明）。
+ */
+export function normalizeRunsSummary(input: unknown): ReleaseRunsSummary | null {
+  const raw = toRecord(input)
+  if (!raw) return null
+  return {
+    success: toNumber(raw.success) ?? 0,
+    failed: toNumber(raw.failed) ?? 0,
+    active: toNumber(raw.active) ?? 0,
+    canceled: toNumber(raw.canceled) ?? 0,
+    total: toNumber(raw.total) ?? 0,
+  }
+}
+
+/** 目标服务器摘要归一：字段缺失返回 null（调用方降级），`servers` 恒为数组。 */
+export function normalizeReleaseTargets(input: unknown): ReleaseTargets | null {
+  const raw = toRecord(input)
+  if (!raw) return null
+  const count = toNumber(raw.target_count)
+  return {
+    target_count: count ?? 0,
+    servers: extractList(raw.servers, ['servers', 'items']).map(normalizeReleaseTargetPreview),
+  }
+}
+
+function normalizeReleaseTargetPreview(input: unknown): ReleaseTargetPreview {
+  const raw = toRecord(input) ?? {}
+  return {
+    server_id: toText(raw.server_id) ?? '',
+    // 空串是合法值（服务器已删除 / 范围外），不能 fallback 成别的东西。
+    server_name: typeof raw.server_name === 'string' ? raw.server_name : '',
+    status: normalizeReleaseStatus(raw.status),
   }
 }
 
@@ -2255,6 +2351,8 @@ export function normalizeApp(input: unknown): AppItem {
   const raw = toRecord(input) ?? {}
   const lastReleaseRaw = raw.last_release ?? raw.latest_release
   const lastRelease = lastReleaseRaw ? normalizeRelease(lastReleaseRaw) : null
+  // 字段是否存在必须单独记：`null` 是「确实没发布」，`undefined` 是「后端没这个字段」。
+  const lastReleasePresent = Object.hasOwn(raw, 'last_release') || Object.hasOwn(raw, 'latest_release')
   return {
     id: String(raw.id ?? ''),
     name: toText(raw.name) ?? t('s.0589'),
@@ -2287,12 +2385,14 @@ export function normalizeApp(input: unknown): AppItem {
     env_keys_truncated: raw.env_keys_truncated === true,
     redacted: raw.redacted === true,
     release_count: toNumber(raw.release_count ?? raw.releases_count) ?? 0,
-    server_count: toNumber(raw.server_count ?? raw.target_count) ?? 0,
+    // 缺失 / null 一律 null（界面显示「—」+ 重试）：绝不兜底成 0。
+    server_count: toNumber(raw.server_count ?? raw.target_count),
     // 字段缺失/为 null 一律按「未绑定」处理；不能把 null 传给 .length
     server_tags: Array.isArray(raw.server_tags)
       ? raw.server_tags.filter((tag): tag is string => typeof tag === 'string' && tag !== '')
       : [],
     last_release: lastRelease,
+    last_release_present: lastReleasePresent,
   }
 }
 
