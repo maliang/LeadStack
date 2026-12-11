@@ -1352,11 +1352,36 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 		if len(scopeIDs) == 0 {
 			// 范围内没有任何服务器：直接回空页，不查库（也避免 SQL 出现 IN ()）。
 			// 带上 empty_reason，前端才能说清「账号未授权任何服务器」而不是一片空白。
+			//
+			// 与 server_id 同用也一样：空范围是**调用者**的事实，不是目标服务器的事实，
+			// 不泄露「这台机器有没有发布」。
 			_, _, meta := params.window(0)
 			writeReleaseList(w, params, []store.Release{}, meta, releaseEmptyReasonScopeEmpty)
 			return
 		}
 		filter.ServerIDs = scopeIDs
+	}
+	// ?server_id= 是「这台机器参与过哪些发布」（服务器详情「发布」tab 用），可与
+	// app_id / status / 分页 / 范围自由组合。它与 ServerIDs 是两种语义：ServerIDs 是
+	// 范围交集（any-of），ServerID 必须是这一台（exact）——具体的泄露场景见 store.
+	// ReleaseFilter.ServerID 的注释。
+	serverID := strings.TrimSpace(r.URL.Query().Get("server_id"))
+	if serverID != "" {
+		// 范围外服务器：不查库，直接回与「这台机器确实没有发布」一模一样的空响应。
+		//
+		// 为什么不能交给 SQL 的 ServerID 条件自己处理：该服务器的发布可能同时打到了
+		// 范围内另一台，于是范围 EXISTS 会放过它，结果就泄露了「这台机器参与过某次
+		// 发布」。反过来报 403/404 也不行——那会把「存在但你看不到」与「不存在」
+		// 区分开（§53.3）。因此这里收窄成空集，前端拿到正常空态。
+		//
+		// 空集不归因（不带 empty_reason）：见下面归因分支的说明，范围外与「确实没有
+		// 发布」必须逐字节一致。
+		if !a.canAccessServer(r, serverID) {
+			_, _, meta := params.window(0)
+			writeReleaseList(w, params, []store.Release{}, meta, "")
+			return
+		}
+		filter.ServerID = serverID
 	}
 	releases, err := a.st.ListReleases(r.Context(), filter)
 	if err != nil {
@@ -1392,12 +1417,18 @@ func (a *API) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	// 空集归因：受限账号拿到空列表时，「范围为空」与「范围里确实没有发布」在响应上
 	// 必须能区分（IDE-11 归因 D1）。只有「受限范围 + 没有任何业务筛选条件」才把空集
-	// 归因到范围上；调用方自己加了 app_id/status 时，空列表的解释权在调用方。
+	// 归因到范围上；调用方自己加了 app_id/status/server_id 时，空列表的解释权在调用方。
+	//
+	// server_id 算业务筛选（IDE-31）：带上它时不归因。理由不是省事——范围外服务器
+	// 已在上面被收窄成空集且不带 empty_reason，若「范围内的服务器确实没有发布」反而
+	// 带上 scope_no_match，两者就能被区分开，等于泄露了范围外服务器的存在性。两者
+	// 同为空 `{data:[...]}`，前端按自己的空态文案（「这台服务器暂无发布记录」）渲染
+	// 即可，不需要也不应该知道「是不是权限问题」。
 	//
 	// 且只对第一页归因：翻过界（offset 超出总数）得到的空页必须与「本页没有数据」
 	// 一致，否则前端会把正常的最后一页误报成「授权范围内暂无发布」。
 	firstPage := !params.Paged || params.Offset == 0
-	if len(releases) == 0 && scopeRestricted && firstPage && filter.AppID == "" && filter.Status == "" {
+	if len(releases) == 0 && scopeRestricted && firstPage && filter.AppID == "" && filter.Status == "" && filter.ServerID == "" {
 		_, _, meta := params.window(0)
 		writeReleaseList(w, params, []store.Release{}, meta, releaseEmptyReasonScopeNoMatch)
 		return
