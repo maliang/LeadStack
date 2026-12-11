@@ -11,6 +11,7 @@ import ServerChecksTab from '@/components/server-detail/ServerChecksTab.vue'
 import ServerSecurityAudit from '@/components/server-detail/ServerSecurityAudit.vue'
 import ServerMetricsPanel from '@/components/server-detail/ServerMetricsPanel.vue'
 import ServerDatabaseBackupTab from '@/components/server-detail/ServerDatabaseBackupTab.vue'
+import ServerReleasesTab from '@/components/server-detail/ServerReleasesTab.vue'
 import ServerLogsPanel from '@/components/server-tools/ServerLogsPanel.vue'
 import { useCan } from '@/composables/useCan'
 import { serverStatusLabelKey, serverStatusTone } from '@/composables/useServers'
@@ -52,13 +53,16 @@ import {
  *
  * 终端 / 文件 / 日志共用 terminal.use：没权限时三个 tab 依然可见（用户要知道有这功能），
  * 但内容区只给说明、不挂载面板 —— 面板一旦挂载就会发 ticket / files / logs 请求。
- * 深链 ?tab=terminal|files|logs|overview|access|login|meta|checks 直接落到对应 tab，
+ * 「发布」tab 同理用 deploy.read：缺权限时只给说明；有权限时组件随 tab 挂载才拉数据，
+ * 进页面不会多发一次请求。
+ * 深链 ?tab=terminal|files|logs|overview|access|login|meta|checks|releases 直接落到对应 tab，
  * 页内切换再 router.replace 写回（query 契约集中在 src/router/index.ts）。
  */
 const TABS: { key: ServerDetailTab; labelKey: string }[] = [
   { key: 'overview', labelKey: 'server.tab.overview' },
   { key: 'accounts', labelKey: 'server.tab.accounts' },
   { key: 'checks', labelKey: 'server.tab.checks' },
+  { key: 'releases', labelKey: 'server.tab.releases' },
   { key: 'logs', labelKey: 'server.tab.logs' },
   { key: 'backups', labelKey: 'server.tab.backups' },
   { key: 'login', labelKey: 'server.tab.login' },
@@ -76,7 +80,7 @@ const { can } = useCan()
 const serverId = computed(() => String(route.params.id ?? ''))
 const tab = ref<ServerDetailTab>(normalizeServerDetailTab(route.query.tab))
 
-/** 320px 下八个 tab 会横向滚动：深链直达时把选中的 tab 滚进可视区，避免「看不到谁选中」。 */
+/** 320px 下多个 tab 会横向滚动：深链直达时把选中的 tab 滚进可视区，避免「看不到谁选中」。 */
 const tablist = ref<HTMLDivElement | null>(null)
 
 async function revealActiveTab(): Promise<void> {
@@ -149,6 +153,8 @@ const checksLoaded = ref(false)
 const canWrite = computed(() => can('server.write'))
 const canRead = computed(() => can('server.read'))
 const canTerminal = computed(() => can('terminal.use'))
+/** 发布记录只读权限；缺它时「发布」tab 仍可见，但内容区只给说明、零请求。 */
+const canDeployRead = computed(() => can('deploy.read'))
 const serverChecks = computed(() => checksForServer(checks.value, serverId.value))
 const title = computed(() => server.value?.name || serverId.value)
 const address = computed(() => (server.value ? serverAddress(server.value) : ''))
@@ -684,6 +690,13 @@ onBeforeUnmount(stopOverviewPolling)
           manage
         />
         <ServerDatabaseBackupTab v-else-if="tab === 'backups'" :server="server" :can-write="canWrite" />
+        <!-- 发布：组件自己持有数据（useReleases + ?server_id=），随 tab 挂载/卸载；
+             缺 deploy.read 时组件只渲染说明，不初始化数据层。 -->
+        <ServerReleasesTab
+          v-else-if="tab === 'releases'"
+          :server-id="serverId"
+          :can-read="canDeployRead"
+        />
         <ServerAccessTab
           v-else-if="tab === 'access'"
           :title="t('server.access.title')"

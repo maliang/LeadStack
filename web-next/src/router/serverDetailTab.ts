@@ -14,6 +14,7 @@ export type ServerDetailTab =
   | 'accounts'
   | 'login'
   | 'checks'
+  | 'releases'
   | 'logs'
   | 'backups'
 
@@ -22,6 +23,7 @@ export const SERVER_DETAIL_TABS: readonly ServerDetailTab[] = [
   'login',
   'accounts',
   'checks',
+  'releases',
   'logs',
   'backups',
   'access',
@@ -33,6 +35,7 @@ export const SERVER_DETAIL_TAB_QUERY: Record<ServerDetailTab, { tab: ServerDetai
   accounts: { tab: 'accounts' },
   login: { tab: 'login' },
   checks: { tab: 'checks' },
+  releases: { tab: 'releases' },
   logs: { tab: 'logs' },
   backups: { tab: 'backups' },
 }
