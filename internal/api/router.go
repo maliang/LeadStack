@@ -69,6 +69,8 @@ func (a *API) Router() http.Handler {
 			r.With(a.RequirePerm(auth.PermServerWrite), inScope).Delete("/servers/{serverID}/database-backups/{configID}", a.handleDeleteDatabaseBackup)
 			r.With(a.RequirePerm(auth.PermServerWrite), inScope).Post("/servers/{serverID}/database-backups/{configID}/run", a.handleRunDatabaseBackup)
 			r.With(permServerRead, inScope).Get("/servers/{serverID}/database-backups/{configID}/files", a.handleListDatabaseBackupFiles)
+			// 备份执行历史（IDE-30）：游标分页（默认 20、上限 50），权限与 server.read 一致。
+			r.With(permServerRead, inScope).Get("/servers/{serverID}/database-backups/{configID}/runs", a.handleListDatabaseBackupRuns)
 			r.With(permServerRead, inScope).Get("/servers/{serverID}/database-backups/{configID}/files/{name}", a.handleDownloadDatabaseBackupFile)
 			r.With(permServerRead, inScope).Post("/servers/{serverID}/panel-login", a.handleServerPanelLogin)
 			r.With(permServerRead, inScope).Get("/servers/{serverID}/accounts", a.handleListServerAccounts)

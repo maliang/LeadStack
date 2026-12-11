@@ -220,7 +220,7 @@ func (a *API) handleRunDatabaseBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, codeConflict, "备份配置不属于这台服务器")
 		return
 	}
-	files, err := a.executeDatabaseBackup(r.Context(), cfg)
+	files, err := a.executeDatabaseBackup(r.Context(), cfg, store.DatabaseBackupTriggerManual)
 	now := a.nowMS()
 	errText := ""
 	if err != nil {
@@ -267,7 +267,19 @@ func (a *API) databaseBackupDir(serverID, configID string) string {
 	return filepath.Join(a.cfg.DataDir, "db-backups", serverID, configID)
 }
 
-func (a *API) executeDatabaseBackup(ctx context.Context, cfg *store.DatabaseBackupConfig) ([]string, error) {
+// executeDatabaseBackup 执行一次备份（手动或定时），并 best-effort 落一条执行历史。
+//
+// trigger 只影响历史里的「触发方式」，不改变执行本身。历史写入失败只记日志，绝不改变
+// 备份的成败结论（IDE-30 边界第 5 条）：用户看到的是执行结果，不是监控系统的心跳。
+func (a *API) executeDatabaseBackup(ctx context.Context, cfg *store.DatabaseBackupConfig, trigger string) ([]string, error) {
+	run := a.startDatabaseBackupRun(ctx, cfg, trigger)
+	files, err := a.runDatabaseBackup(ctx, cfg)
+	a.finishDatabaseBackupRun(ctx, cfg, run, files, err)
+	return files, err
+}
+
+// runDatabaseBackup 是备份执行本身（保持原有行为，不掺历史逻辑）。
+func (a *API) runDatabaseBackup(ctx context.Context, cfg *store.DatabaseBackupConfig) ([]string, error) {
 	if a.remoteExec == nil {
 		return nil, errors.New("远程执行通道未启用")
 	}
@@ -305,6 +317,8 @@ func (a *API) executeDatabaseBackup(ctx context.Context, cfg *store.DatabaseBack
 	return files, nil
 }
 
+// pruneDatabaseBackups 只删磁盘上的过期文件，**不碰** database_backup_runs：
+// 历史永久保留，被清理的文件在读取时自然变成「不可下载」（可下载性由 stat 得出）。
 func (a *API) pruneDatabaseBackups(dir string, retention int) {
 	if retention <= 0 {
 		return
@@ -342,7 +356,7 @@ func (a *API) RunDatabaseBackupScheduler(ctx context.Context) {
 				continue
 			}
 			for _, cfg := range configs {
-				files, runErr := a.executeDatabaseBackup(ctx, &cfg)
+				files, runErr := a.executeDatabaseBackup(ctx, &cfg, store.DatabaseBackupTriggerScheduled)
 				errText := ""
 				if runErr != nil {
 					errText = fmt.Sprintf("备份失败: %v", runErr)
@@ -423,4 +437,186 @@ func (a *API) handleDownloadDatabaseBackupFile(w http.ResponseWriter, r *http.Re
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	_, _ = w.Write(data)
+}
+
+// ------------------------------------------------ 备份执行历史 ------------------------------------------------
+
+// 数据库备份历史列表的页大小（IDE-30 契约：默认 20、上限 50）。
+const (
+	databaseBackupRunPageDefault = 20
+	databaseBackupRunPageMax     = 50
+)
+
+// databaseBackupRunFilePayload 是历史条目里的单个产物文件。
+//
+// available 在读取时由磁盘 stat 得出：保留策略清理或人工删除后变成 false，
+// 前端据此把下载置灰并注明「文件已清理」，历史条目本身不消失。
+type databaseBackupRunFilePayload struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+	Available bool   `json:"available"`
+}
+
+// databaseBackupRunPayload 是一条执行历史。
+//
+// 除产物清单外，字段与 0022_database_backup_runs.sql 的列一一对应；duration_ms 是
+// 由起止时间派生的展示字段，执行中（result=running）为 null。
+type databaseBackupRunPayload struct {
+	ID         string                         `json:"id"`
+	ConfigID   string                         `json:"config_id"`
+	ServerID   string                         `json:"server_id"`
+	Trigger    string                         `json:"trigger"`
+	StartedAt  int64                          `json:"started_at"`
+	FinishedAt *int64                         `json:"finished_at"`
+	DurationMS *int64                         `json:"duration_ms"`
+	Result     string                         `json:"result"`
+	FileName   *string                        `json:"file_name"`
+	SizeBytes  int64                          `json:"size_bytes"`
+	Files      []databaseBackupRunFilePayload `json:"files"`
+	Error      *string                        `json:"error"`
+	CreatedAt  int64                          `json:"created_at"`
+}
+
+// databaseBackupRunPageParams 解析历史列表的 ?limit=&cursor=。
+//
+// 与发布列表同一份游标实现（不透明字符串，客户端不应解析）：默认 20、上限 50，
+// 只给 cursor 时页大小回落到默认值，避免翻页途中响应悄悄退化成非分页形状。
+func databaseBackupRunPageParams(r *http.Request) (pageParams, error) {
+	return parsePageValues(r.URL.Query().Get("limit"), r.URL.Query().Get("cursor"),
+		databaseBackupRunPageDefault, databaseBackupRunPageMax)
+}
+
+// handleListDatabaseBackupRuns 处理 GET /servers/{id}/database-backups/{configID}/runs。
+//
+// 权限与既有备份接口一致：路由层已挂 server.read + 服务器范围校验（范围外返回 404，
+// 不泄露存在性）；这里再校验配置归属，避免拿 A 服务器的配置 ID 查 B 服务器的历史。
+func (a *API) handleListDatabaseBackupRuns(w http.ResponseWriter, r *http.Request) {
+	serverID := chi.URLParam(r, "serverID")
+	configID := chi.URLParam(r, "configID")
+	cfg, err := a.st.GetDatabaseBackupConfig(r.Context(), configID)
+	if err != nil {
+		a.writeStoreError(w, r, err)
+		return
+	}
+	if cfg.ServerID != serverID {
+		writeError(w, http.StatusConflict, codeConflict, "备份配置不属于这台服务器")
+		return
+	}
+	params, perr := databaseBackupRunPageParams(r)
+	if perr != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, perr.Error())
+		return
+	}
+	// 多取 1 条判断 has_more：比「先 COUNT 再取页」少一次查询，也不会在并发写入时
+	// 出现「说有下一页、翻过去是空页」。OFFSET 直接下推 SQL。
+	runs, err := a.st.ListDatabaseBackupRuns(r.Context(), store.DatabaseBackupRunFilter{
+		ConfigID: configID,
+		Limit:    params.Limit + 1,
+		Offset:   params.Offset,
+	})
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	hasMore := len(runs) > params.Limit
+	if hasMore {
+		runs = runs[:params.Limit]
+	}
+	meta := pageMeta{}
+	if hasMore {
+		meta = pageMeta{HasMore: true, NextCursor: encodeCursor(params.Offset + len(runs))}
+	}
+	items := make([]databaseBackupRunPayload, 0, len(runs))
+	for _, run := range runs {
+		items = append(items, a.toDatabaseBackupRunPayload(run))
+	}
+	writePagedList(w, params, items, meta)
+}
+
+// toDatabaseBackupRunPayload 把历史行转成响应，并按磁盘现状标注每个产物是否可下载。
+func (a *API) toDatabaseBackupRunPayload(run store.DatabaseBackupRun) databaseBackupRunPayload {
+	out := databaseBackupRunPayload{
+		ID: run.ID, ConfigID: run.ConfigID, ServerID: run.ServerID, Trigger: run.Trigger,
+		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Result: run.Result,
+		FileName: run.FileName, SizeBytes: run.SizeBytes, Error: run.Error, CreatedAt: run.CreatedAt,
+		Files: make([]databaseBackupRunFilePayload, 0, len(run.Files)),
+	}
+	if run.FinishedAt != nil && run.StartedAt > 0 && *run.FinishedAt >= run.StartedAt {
+		elapsed := *run.FinishedAt - run.StartedAt
+		out.DurationMS = &elapsed
+	}
+	dir := a.databaseBackupDir(run.ServerID, run.ConfigID)
+	for _, file := range run.Files {
+		available := false
+		if file.Name != "" {
+			if info, err := os.Stat(filepath.Join(dir, file.Name)); err == nil && !info.IsDir() {
+				available = true
+			}
+		}
+		out.Files = append(out.Files, databaseBackupRunFilePayload{
+			Name: file.Name, SizeBytes: file.SizeBytes, Available: available,
+		})
+	}
+	return out
+}
+
+// startDatabaseBackupRun 在执行前落一条 running 历史；失败返回 nil（不阻断备份）。
+func (a *API) startDatabaseBackupRun(ctx context.Context, cfg *store.DatabaseBackupConfig, trigger string) *store.DatabaseBackupRun {
+	now := a.nowMS()
+	run := &store.DatabaseBackupRun{
+		ID:        uuid.NewString(),
+		ConfigID:  cfg.ID,
+		ServerID:  cfg.ServerID,
+		Trigger:   trigger,
+		StartedAt: now,
+		Result:    store.DatabaseBackupResultRunning,
+		Files:     []store.DatabaseBackupRunFile{},
+		CreatedAt: now,
+	}
+	if err := a.st.CreateDatabaseBackupRun(ctx, run); err != nil {
+		a.logger.Warn("写入数据库备份历史失败（不影响本次备份）",
+			"server_id", cfg.ServerID, "config_id", cfg.ID, "trigger", trigger, "err", err)
+		return nil
+	}
+	return run
+}
+
+// finishDatabaseBackupRun 回写执行结果；失败只记日志（同样不阻断、不改结论）。
+func (a *API) finishDatabaseBackupRun(ctx context.Context, cfg *store.DatabaseBackupConfig, run *store.DatabaseBackupRun, files []string, runErr error) {
+	if run == nil {
+		return
+	}
+	finished := a.nowMS()
+	dir := a.databaseBackupDir(cfg.ServerID, cfg.ID)
+	produced := make([]store.DatabaseBackupRunFile, 0, len(files))
+	var total int64
+	for _, name := range files {
+		var size int64
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			size = info.Size()
+		}
+		produced = append(produced, store.DatabaseBackupRunFile{Name: name, SizeBytes: size})
+		total += size
+	}
+	update := *run
+	update.FinishedAt = &finished
+	update.Files = produced
+	update.SizeBytes = total
+	update.FileName = nil
+	if len(produced) > 0 {
+		name := produced[0].Name
+		update.FileName = &name
+	}
+	update.Error = nil
+	if runErr != nil {
+		msg := runErr.Error()
+		update.Error = &msg
+		update.Result = store.DatabaseBackupResultFailed
+	} else {
+		update.Result = store.DatabaseBackupResultSuccess
+	}
+	if err := a.st.FinishDatabaseBackupRun(ctx, &update); err != nil {
+		a.logger.Warn("回写数据库备份历史失败（不影响本次备份结论）",
+			"server_id", cfg.ServerID, "config_id", cfg.ID, "run_id", run.ID, "err", err)
+	}
 }
