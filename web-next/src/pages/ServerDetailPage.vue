@@ -149,9 +149,14 @@ const checks = ref<CheckItem[]>([])
 const checksLoading = ref(false)
 const checksError = ref<string | null>(null)
 const checksLoaded = ref(false)
+/** 刚添加的检测项：高亮 2s，然后清空（计时只此一处，组件不自己计）。 */
+const checksHighlightId = ref('')
+let checksHighlightTimer: ReturnType<typeof setTimeout> | null = null
 
 const canWrite = computed(() => can('server.write'))
 const canRead = computed(() => can('server.read'))
+/** 检测读权限：缺失时不发 GET /checks，「安全」tab 只给权限说明。 */
+const canCheckRead = computed(() => can('check.read'))
 const canTerminal = computed(() => can('terminal.use'))
 /** 发布记录只读权限；缺它时「发布」tab 仍可见，但内容区只给说明、零请求。 */
 const canDeployRead = computed(() => can('deploy.read'))
@@ -442,6 +447,7 @@ async function submitAgentUpgrade(payload: AgentUpgradeDraft): Promise<void> {
 /* 检测：只读，进入 tab 时按需拉一次 --------------------------------- */
 
 async function loadChecks(): Promise<void> {
+  if (!canCheckRead.value) return
   checksLoading.value = true
   checksError.value = null
   try {
@@ -452,6 +458,17 @@ async function loadChecks(): Promise<void> {
   } finally {
     checksLoading.value = false
   }
+}
+
+/** 添加成功：高亮新条目 2s（reduced-motion 下由 CSS 不高亮）并重拉列表。 */
+async function handleCheckSaved(created: CheckItem): Promise<void> {
+  checksHighlightId.value = created.id
+  if (checksHighlightTimer !== null) clearTimeout(checksHighlightTimer)
+  checksHighlightTimer = setTimeout(() => {
+    checksHighlightId.value = ''
+    checksHighlightTimer = null
+  }, 2000)
+  await loadChecks()
 }
 
 /* tab 切换：离开「登录信息」立即丢弃明文；进入「检测」按需加载；query 同步 ---- */
@@ -472,7 +489,7 @@ function syncTabQuery(next: ServerDetailTab): void {
 
 watch(tab, (next) => {
   if (next !== 'access') discardAccess()
-  if (next === 'checks' && !checksLoaded.value && !checksLoading.value) void loadChecks()
+  if (next === 'checks' && canCheckRead.value && !checksLoaded.value && !checksLoading.value) void loadChecks()
   syncTabQuery(next)
   void revealActiveTab()
 })
@@ -484,6 +501,12 @@ watch([metricsWindow, metricsStep], () => void loadMetrics())
 
 watch(canRead, (allowed) => {
   if (allowed && server.value && metrics.value === null && !metricsLoading.value) void loadMetrics()
+})
+
+// 深链直接打开「安全」tab 时不会触发 tab 变更；权限也可能晚于首次渲染就绪，
+// 两种情况都在这里补一次按需加载（checksLoaded 保证只拉一次）。
+watch(canCheckRead, (allowed) => {
+  if (allowed && tab.value === 'checks' && !checksLoaded.value && !checksLoading.value) void loadChecks()
 })
 
 watch(serverId, () => {
@@ -519,6 +542,11 @@ watch(serverId, () => {
   checks.value = []
   checksLoaded.value = false
   checksError.value = null
+  checksHighlightId.value = ''
+  if (checksHighlightTimer !== null) {
+    clearTimeout(checksHighlightTimer)
+    checksHighlightTimer = null
+  }
   tab.value = 'overview'
   void loadServer(true)
 })
@@ -566,9 +594,16 @@ async function onServerSaved(): Promise<void> {
 onMounted(() => {
   void loadServer(true)
   startOverviewPolling()
+  if (tab.value === 'checks' && canCheckRead.value) void loadChecks()
 })
 
-onBeforeUnmount(stopOverviewPolling)
+onBeforeUnmount(() => {
+  stopOverviewPolling()
+  if (checksHighlightTimer !== null) {
+    clearTimeout(checksHighlightTimer)
+    checksHighlightTimer = null
+  }
+})
 </script>
 
 <template>
@@ -742,10 +777,13 @@ onBeforeUnmount(stopOverviewPolling)
             @metrics-retry="loadMetrics()"
           />
           <ServerChecksTab
+            :server="server"
             :checks="serverChecks"
             :loading="checksLoading"
             :error="checksError"
+            :highlight-id="checksHighlightId"
             @reload="loadChecks"
+            @saved="handleCheckSaved"
           />
         </div>
 

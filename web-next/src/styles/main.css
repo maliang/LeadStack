@@ -2730,12 +2730,33 @@ body.ls-scroll-locked {
 
 .ls-checks__row {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(0, auto) minmax(0, auto);
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, auto) minmax(0, auto) auto;
   align-items: center;
   gap: var(--ls-space-1) var(--ls-space-3);
   min-width: 0;
   padding: var(--ls-space-2) 0;
   border-top: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm);
+  transition: background-color var(--ls-duration) ease;
+}
+
+/* 刚添加的检测项高亮 2s（时间窗由页面控制；reduced-motion 下不高亮） */
+.ls-checks__row--highlight {
+  background: var(--ls-primary-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-checks__row--highlight {
+    background: transparent;
+  }
+}
+
+.ls-checks__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--ls-space-1);
 }
 
 .ls-checks__row:first-child {
@@ -2915,6 +2936,10 @@ body.ls-scroll-locked {
   .ls-checks__row {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--ls-space-1);
+  }
+
+  .ls-checks__actions {
+    justify-content: flex-start;
   }
 
   .ls-checks__last {
@@ -8414,6 +8439,46 @@ body.ls-scroll-locked {
   gap: var(--ls-space-2);
   min-height: var(--ls-hit-size);
   cursor: pointer;
+}
+
+/* 检测项预设区（IDE-37）：chips + 端口探测次级动作 */
+.ls-check-form__presets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ls-space-1);
+  padding: var(--ls-space-3);
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm);
+  background: var(--ls-surface-muted);
+}
+
+.ls-check-form__presets-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ls-space-2);
+}
+
+.ls-check-form__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ls-space-1);
+  margin-top: var(--ls-space-1);
+}
+
+.ls-check-form__probes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ls-space-1);
+  margin-top: var(--ls-space-1);
+}
+
+.ls-check-form__locked {
+  margin: var(--ls-space-2) 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 

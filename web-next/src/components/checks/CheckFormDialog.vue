@@ -1,12 +1,32 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import AppIcon from '@/components/AppIcon.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import AppModal from '@/components/AppModal.vue'
 import { useCan } from '@/composables/useCan'
 import { useI18n } from '@/i18n'
-import { api, type CheckItem, type CheckKind, type CheckParams, type Server } from '@/lib/api'
+import {
+  api,
+  type CheckItem,
+  type CheckKind,
+  type CheckParams,
+  type CheckPreset,
+  type CheckPresetItem,
+  type Server,
+} from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
 import { checkKindLabel } from '@/lib/checks'
+import {
+  applyPortProbe,
+  applyPreset,
+  portProbeTarget,
+  presetDefaultNameKey,
+  presetHintKey,
+  presetLabelKey,
+  presetPortProbeItems,
+  type LockedCheckServer,
+} from '@/lib/check-presets'
+import { serverAddress } from '@/lib/format'
 
 /**
  * 检测项新建 / 编辑弹窗。
@@ -18,7 +38,14 @@ import { checkKindLabel } from '@/lib/checks'
  * 目标服务器来自 GET /servers；没有 server.read 权限时只提示「无法选择目标」，
  * 检测项仍可保存（后端允许 server_ids 为空，稍后由有权限的角色补目标）。
  */
-const props = withDefaults(defineProps<{ check?: CheckItem | null }>(), { check: null })
+const props = withDefaults(
+  defineProps<{
+    check?: CheckItem | null
+    /** 服务器详情「安全」tab 进入时锁定的服务器：只能绑定这一台，且不请求 GET /servers */
+    lockedServer?: LockedCheckServer | null
+  }>(),
+  { check: null, lockedServer: null },
+)
 
 const emit = defineEmits<{
   (event: 'close'): void
@@ -29,8 +56,14 @@ const { t } = useI18n()
 const { can } = useCan()
 
 const editing = computed(() => props.check !== null)
+/** 锁定服务器模式：仅新建时生效（本弹窗的编辑入口不会带锁）。 */
+const locked = computed(() => props.check === null && props.lockedServer !== null)
 const canPickTargets = computed(() => can('server.read'))
+const canReadPresets = computed(() => can('check.read'))
 const supportsProbe = computed(() => ['tcp', 'http', 'ping'].includes(form.kind))
+const lockedAddress = computed(() =>
+  props.lockedServer ? serverAddress(props.lockedServer) : '',
+)
 
 const KINDS: CheckKind[] = ['tcp', 'http', 'ping', 'process', 'script']
 
@@ -52,6 +85,30 @@ const form = reactive({
 const servers = ref<Server[]>([])
 const serversState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const serversError = ref<string | null>(null)
+
+/* 预设（IDE-37）：清单来自后端 GET /checks/presets，前端只推导表单值 ---------- */
+const presets = ref<CheckPreset[]>([])
+const presetsState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const presetsError = ref<string | null>(null)
+const activePresetKey = ref('')
+/** 预设自带的参数（如 min_count），作为提交时的参数基底；用户改动仍然优先。 */
+const presetParams = ref<CheckParams>({})
+/** 选择预设后是否保留了用户已输入的目标 / 名称（行内提示，不静默覆盖）。 */
+const presetNotice = ref<'kept' | ''>('')
+/** 用户是否手动改过目标 / 名称：改过就保留，预设不覆盖。 */
+const targetTouched = ref(false)
+const nameTouched = ref(false)
+
+const activePreset = computed(
+  () => presets.value.find((preset) => preset.key === activePresetKey.value) ?? null,
+)
+/** 「改用端口探测」只在知道当前服务器地址时可用（服务器详情「安全」tab）。 */
+const activePresetProbes = computed(() =>
+  activePreset.value && locked.value ? presetPortProbeItems(activePreset.value) : [],
+)
+const showSshWarning = computed(
+  () => props.lockedServer?.mode === 'ssh' && form.kind === 'process',
+)
 
 const busy = ref(false)
 const error = ref<string | null>(null)
@@ -81,7 +138,8 @@ function hydrate(check: CheckItem): void {
 }
 
 async function loadServers(): Promise<void> {
-  if (!canPickTargets.value || serversState.value === 'loading' || serversState.value === 'ready') return
+  // 锁定服务器模式不发 GET /servers：目标固定为当前服务器
+  if (locked.value || !canPickTargets.value || serversState.value === 'loading' || serversState.value === 'ready') return
   serversState.value = 'loading'
   serversError.value = null
   try {
@@ -93,6 +151,96 @@ async function loadServers(): Promise<void> {
   }
 }
 
+/* 预设：只填默认值，用户改动优先 -------------------------------- */
+
+function presetLabel(preset: CheckPreset): string {
+  const key = presetLabelKey(preset.key)
+  return key ? t(key) : preset.name
+}
+
+function presetHint(preset: CheckPreset): string {
+  const key = presetHintKey(preset.key)
+  return key ? t(key) : preset.note
+}
+
+function presetDefaultName(preset: CheckPreset): string {
+  const key = presetDefaultNameKey(preset.key)
+  return key ? t(key) : ''
+}
+
+async function loadPresets(): Promise<void> {
+  // 编辑态不需要预设（只改既有检测项），锁定模式与检测页共用同一份清单
+  if (editing.value || !canReadPresets.value) return
+  if (presetsState.value === 'loading' || presetsState.value === 'ready') return
+  presetsState.value = 'loading'
+  presetsError.value = null
+  try {
+    presets.value = await api.checkPresets()
+    presetsState.value = 'ready'
+  } catch (caught) {
+    // 预设拉不到不阻断手填表单：只给提示 + 重试
+    presetsState.value = 'error'
+    presetsError.value = errorMessage(caught, t('checks.preset.loadFailed'))
+  }
+}
+
+function selectPreset(preset: CheckPreset): void {
+  const result = applyPreset(
+    preset,
+    { name: form.name, kind: form.kind, target: form.target, minCount: form.minCount },
+    { target: targetTouched.value, name: nameTouched.value },
+    presetDefaultName(preset),
+  )
+  if (!result) return
+  activePresetKey.value = preset.key
+  form.kind = result.draft.kind
+  form.target = result.draft.target
+  form.name = result.draft.name
+  form.minCount = result.draft.minCount
+  form.timeoutS = result.timeoutS
+  presetParams.value = result.params
+  presetNotice.value = result.keptTarget || result.keptName ? 'kept' : ''
+  if (result.draft.kind === 'process') form.probeVia = 'control'
+  if (result.requiresTarget) {
+    void nextTick(() => document.getElementById('check-form-target')?.focus())
+  }
+}
+
+function portProbeLabel(item: CheckPresetItem): string {
+  const host = props.lockedServer?.host ?? ''
+  const target = host && item.port ? portProbeTarget(host, item.port) : ''
+  return t('checks.preset.usePortProbe', { target })
+}
+
+function usePortProbe(item: CheckPresetItem): void {
+  if (!props.lockedServer) return
+  const result = applyPortProbe(item, props.lockedServer, {
+    name: form.name,
+    kind: form.kind,
+    target: form.target,
+    minCount: form.minCount,
+  })
+  if (!result) return
+  form.kind = result.draft.kind
+  form.target = result.draft.target
+  form.minCount = result.draft.minCount
+  form.timeoutS = result.timeoutS
+  form.probeVia = 'control'
+  presetParams.value = result.params
+  presetNotice.value = ''
+}
+
+function clearPreset(): void {
+  activePresetKey.value = ''
+  presetParams.value = {}
+  presetNotice.value = ''
+  form.name = ''
+  form.target = ''
+  form.minCount = ''
+  targetTouched.value = false
+  nameTouched.value = false
+}
+
 function toggleServer(id: string): void {
   form.serverIds = form.serverIds.includes(id)
     ? form.serverIds.filter((item) => item !== id)
@@ -100,7 +248,7 @@ function toggleServer(id: string): void {
 }
 
 function buildParams(): CheckParams {
-  const params: CheckParams = { ...(props.check?.params ?? {}) }
+  const params: CheckParams = { ...(props.check?.params ?? {}), ...presetParams.value }
   if (supportsProbe.value) params.probe_via = form.probeVia
   else delete params.probe_via
   if (form.kind === 'http') {
@@ -163,7 +311,8 @@ async function submit(): Promise<void> {
       interval_s: Number(form.intervalS),
       timeout_s: Number(form.timeoutS),
       params,
-      server_ids: form.serverIds,
+      // 锁定模式只能绑定当前服务器（后端既有的 server_ids 单元素，不新增便捷字段）
+      server_ids: locked.value && props.lockedServer ? [props.lockedServer.id] : form.serverIds,
     })
     emit('saved', created)
   } catch (caught) {
@@ -176,6 +325,7 @@ async function submit(): Promise<void> {
 onMounted(() => {
   if (props.check) hydrate(props.check)
   void loadServers()
+  void loadPresets()
 })
 </script>
 
@@ -186,7 +336,78 @@ onMounted(() => {
     size="lg"
     @close="emit('close')"
   >
-    <form id="check-form" class="ls-check-form" novalidate @submit.prevent="submit">
+    <form id="check-form" class="ls-check-form" novalidate @submit.prevent="submit" data-testid="check-form">
+      <!-- 预设（仅新建）：只填默认值，用户输入优先；清单来自 GET /checks/presets -->
+      <section v-if="!editing" class="ls-check-form__presets" aria-labelledby="check-form-preset-label">
+        <div class="ls-check-form__presets-head">
+          <span id="check-form-preset-label" class="ls-field__label">{{ t('checks.preset.label') }}</span>
+          <button
+            v-if="activePresetKey"
+            type="button"
+            class="ls-btn ls-btn--small"
+            data-testid="check-form-preset-clear"
+            @click="clearPreset"
+          >
+            {{ t('checks.preset.clear') }}
+          </button>
+        </div>
+        <p class="ls-field__hint">{{ t('checks.preset.hint') }}</p>
+        <div
+          v-if="presetsState === 'ready' && presets.length > 0"
+          class="ls-check-form__chips"
+          role="group"
+          :aria-label="t('checks.preset.label')"
+        >
+          <button
+            v-for="preset in presets"
+            :key="preset.key"
+            type="button"
+            class="ls-chip ls-chip--button"
+            :class="{ 'ls-chip--active': activePresetKey === preset.key }"
+            :aria-pressed="activePresetKey === preset.key"
+            :title="presetHint(preset)"
+            :data-testid="`check-form-preset-${preset.key}`"
+            @click="selectPreset(preset)"
+          >
+            {{ presetLabel(preset) }}
+          </button>
+        </div>
+        <p v-else-if="presetsState === 'loading'" class="ls-field__hint" role="status">
+          {{ t('checks.preset.loading') }}
+        </p>
+        <p v-else-if="presetsState === 'error'" class="ls-inline-error" role="alert" data-testid="check-form-presets-error">
+          {{ presetsError }}
+          <button class="ls-btn ls-btn--small" type="button" @click="loadPresets">{{ t('common.retry') }}</button>
+        </p>
+        <p v-else class="ls-field__hint" data-testid="check-form-presets-unavailable">
+          {{ t('checks.preset.unavailable') }}
+        </p>
+        <p v-if="activePreset" class="ls-field__hint" data-testid="check-form-preset-hint">
+          {{ presetHint(activePreset) }}
+        </p>
+        <p v-if="presetNotice === 'kept'" class="ls-field__hint" role="status" data-testid="check-form-preset-kept">
+          {{ t('checks.preset.kept') }}
+        </p>
+        <div v-if="activePreset && activePresetProbes.length > 0" class="ls-check-form__probes">
+          <button
+            v-for="item in activePresetProbes"
+            :key="`probe-${item.port}`"
+            type="button"
+            class="ls-btn ls-btn--small"
+            :data-testid="`check-form-port-probe-${item.port}`"
+            @click="usePortProbe(item)"
+          >
+            {{ portProbeLabel(item) }}
+          </button>
+          <p class="ls-field__hint">{{ t('checks.preset.portProbeHint') }}</p>
+        </div>
+      </section>
+
+      <p v-if="showSshWarning" class="ls-banner ls-banner--warning" role="status" data-testid="check-form-ssh-warning">
+        <AppIcon name="alert-triangle" size="1rem" />
+        <span>{{ t('checks.preset.sshWarning') }}</span>
+      </p>
+
       <div class="ls-form__row">
         <label class="ls-field" for="check-form-name">
           <span class="ls-field__label">{{ t('checks.form.name') }}</span>
@@ -197,7 +418,9 @@ onMounted(() => {
             type="text"
             autocomplete="off"
             data-autofocus
+            data-testid="check-form-name"
             :aria-invalid="Boolean(fieldErrors.name)"
+            @input="nameTouched = true"
           />
           <span v-if="fieldErrors.name" class="ls-field__error" role="alert">{{ fieldErrors.name }}</span>
         </label>
@@ -220,8 +443,10 @@ onMounted(() => {
           type="text"
           autocomplete="off"
           spellcheck="false"
+          data-testid="check-form-target"
           :placeholder="targetPlaceholder"
           :aria-invalid="Boolean(fieldErrors.target)"
+          @input="targetTouched = true"
         />
         <span class="ls-field__hint">{{ t(`checks.form.targetHint.${form.kind}`) }}</span>
         <span v-if="fieldErrors.target" class="ls-field__error" role="alert">{{ fieldErrors.target }}</span>
@@ -322,7 +547,16 @@ onMounted(() => {
         <span>{{ t('checks.form.enabled') }}</span>
       </label>
 
-      <fieldset class="ls-adminpage__fieldset">
+      <!-- 锁定服务器（服务器详情「安全」tab）：只读单行，不发 GET /servers -->
+      <fieldset v-if="locked && props.lockedServer" class="ls-adminpage__fieldset" data-testid="check-form-locked-server">
+        <legend class="ls-field__label">{{ t('checks.form.targets') }}</legend>
+        <p class="ls-check-form__locked">
+          {{ t('server.checks.form.lockedTitle', { name: props.lockedServer.name, address: lockedAddress }) }}
+        </p>
+        <p class="ls-field__hint">{{ t('server.checks.form.lockedHint') }}</p>
+      </fieldset>
+
+      <fieldset v-else class="ls-adminpage__fieldset">
         <legend class="ls-field__label">{{ t('checks.form.targets') }}</legend>
         <p v-if="!canPickTargets" class="ls-field__hint">{{ t('checks.form.targetsNoPermission') }}</p>
         <p v-else-if="serversState === 'loading'" class="ls-field__hint">{{ t('common.loading') }}</p>

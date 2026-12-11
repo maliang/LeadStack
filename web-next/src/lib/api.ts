@@ -826,6 +826,33 @@ export interface CheckSummary {
   checks: CheckItem[]
 }
 
+/**
+ * 检测项预设（`GET /checks/presets`，契约在 docs/ARCHITECTURE.md §15.2，IDE-32）。
+ *
+ * 预设只给默认值、全部可改；`target_from_server=true` 表示预设不含主机地址，
+ * 由前端用「当前服务器地址 + port」拼出 target。
+ */
+export interface CheckPresetItem {
+  kind: CheckKind | string
+  target: string
+  timeout_s: number
+  params: CheckParams
+  port?: number
+  target_from_server: boolean
+  requires_target: boolean
+  optional: boolean
+  alternatives?: string[]
+  note: string
+}
+
+export interface CheckPreset {
+  key: string
+  name: string
+  name_en: string
+  note: string
+  checks: CheckPresetItem[]
+}
+
 export interface CreateCheckPayload {
   name: string
   kind: CheckKind
@@ -2063,6 +2090,59 @@ export function normalizeCheckSummary(input: unknown): CheckSummary {
     unknown: toNumber(raw.unknown) ?? derived.unknown,
     checks,
   }
+}
+
+export function normalizeCheckPresetItem(input: unknown): CheckPresetItem | null {
+  const raw = toRecord(input)
+  if (!raw) return null
+  const kind = toText(raw.kind) ?? ''
+  if (kind === '') return null
+  const port = toNumber(raw.port)
+  return {
+    kind,
+    target: toText(raw.target) ?? '',
+    timeout_s: toNumber(raw.timeout_s) ?? 5,
+    params: normalizeParams(raw.params),
+    ...(port !== null && port > 0 ? { port } : {}),
+    target_from_server: toBool(raw.target_from_server),
+    requires_target: toBool(raw.requires_target),
+    optional: toBool(raw.optional),
+    ...(Array.isArray(raw.alternatives)
+      ? {
+          alternatives: raw.alternatives
+            .map((item) => toText(item))
+            .filter((item): item is string => item !== null && item !== ''),
+        }
+      : {}),
+    note: toText(raw.note) ?? '',
+  }
+}
+
+/**
+ * `GET /checks/presets` 归一化：只保留能渲染的预设（有 key 且至少一条检查项），
+ * 空清单是正常的（旧后端没有这个接口时调用方走降级），不抛异常。
+ */
+export function normalizeCheckPresets(input: unknown): CheckPreset[] {
+  return extractList(input, ['presets', 'items'])
+    .map((item) => {
+      const raw = toRecord(item)
+      if (!raw) return null
+      const key = toText(raw.key) ?? ''
+      const checks = Array.isArray(raw.checks)
+        ? raw.checks
+            .map(normalizeCheckPresetItem)
+            .filter((entry): entry is CheckPresetItem => entry !== null)
+        : []
+      if (key === '' || checks.length === 0) return null
+      return {
+        key,
+        name: toText(raw.name) ?? key,
+        name_en: toText(raw.name_en) ?? toText(raw.name) ?? key,
+        note: toText(raw.note) ?? '',
+        checks,
+      }
+    })
+    .filter((preset): preset is CheckPreset => preset !== null)
 }
 
 export function normalizeRunCheckResponse(input: unknown): RunCheckResponse {
@@ -3704,6 +3784,11 @@ export const api = {
     return request<unknown>('/checks').then((raw) =>
       extractList(raw, ['checks', 'items']).map(normalizeCheck),
     )
+  },
+
+  /** GET /checks/presets —— 预设清单（只读、无范围参数；缺 check.read 时 403） */
+  checkPresets(): Promise<CheckPreset[]> {
+    return request<unknown>('/checks/presets').then(normalizeCheckPresets)
   },
 
   check(id: string): Promise<CheckItem> {
