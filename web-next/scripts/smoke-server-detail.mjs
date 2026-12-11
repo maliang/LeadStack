@@ -51,7 +51,9 @@ const MIME = {
 const TOKEN = 'smoke-servers-token'
 const PASSWORD = 'smoke-servers-password'
 
-const ALL_PERMISSIONS = ['server.read', 'server.write', 'server.update', 'server.edit', 'terminal.use']
+// 检测读权限：IDE-37 起「安全」tab 缺 check.read 只给说明、不发 GET /checks，
+// 所以覆盖检测列表的用例必须显式带上它（写权限仍不授予，保持只读断言）。
+const ALL_PERMISSIONS = ['server.read', 'server.write', 'server.update', 'server.edit', 'terminal.use', 'check.read']
 
 
 function user(permissions = ALL_PERMISSIONS) {
@@ -883,6 +885,8 @@ async function run() {
     check('只显示本服务器的检测项', (await page.locator('.ls-checks__row').count()) === 1)
     check('检测项名称正确', (await page.locator('.ls-checks__name').innerText()) === 'alpha tcp 22')
     check('只读标识可见', (await page.locator('section[aria-label="检测"]').innerText()).includes('只读'))
+    check('无 check.write 时不渲染添加入口', (await page.locator('[data-testid="server-checks-add"]').count()) === 0)
+    check('无 check.write 时给出所需权限说明', (await page.locator('[data-testid="server-checks-need-write"]').count()) === 1)
     check('没有执行检测按钮', (await page.locator('.ls-checks button', { hasText: '执行' }).count()) === 0)
     await page.click('#security-audit-run')
     await page.waitForSelector('.ls-security-score', { timeout: 5000 })
