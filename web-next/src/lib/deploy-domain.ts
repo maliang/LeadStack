@@ -497,6 +497,49 @@ export function releaseTargetNameMissing(
   return target.server_name.trim() === ''
 }
 
+/* ---------------------- 单台服务器的 run 状态 ---------------------- */
+
+export interface ServerRunStatus {
+  /** release_runs.status（`success` / `failed` / `running` / `pending` / `canceled`） */
+  status: string
+  /** 该台失败所在步骤；无失败或拿不到时为 null */
+  failedStep: string | null
+}
+
+/**
+ * 从列表的 `targets` 摘要里取「本机这一次」的 run 状态。
+ *
+ * 列表只回前 `target_count`（≤3）台，因此本机不在摘要里时返回 null —— 调用方
+ * 不能把 null 当成「没参与」，而要走需要时才补一次 run 明细的降级路径。
+ * `targets` 缺失（旧后端）同样返回 null。
+ */
+export function serverRunFromTargets(
+  release: Pick<Release, 'targets'>,
+  serverId: string,
+): ServerRunStatus | null {
+  const target = release.targets?.servers.find((item) => item.server_id === serverId)
+  if (!target) return null
+  // 摘要只有状态，没有失败步骤：failedStep 置 null 让界面只渲染状态。
+  return { status: target.status, failedStep: null }
+}
+
+/**
+ * 该行是否需要为「本机状态」补一次 `GET /releases/{id}/runs`。
+ *
+ * 只在「后端给了 targets，且本机确实可能被摘要截掉」时才补：
+ * - 摘要里已有本机 → 不需要；
+ * - `targets` 缺失（旧后端）→ 也不补，否则一页 20 行会变成 20 个额外请求；
+ *   此时界面给「—」+ 说明，等后端升级后自动恢复。
+ */
+export function serverRunNeedsLookup(
+  release: Pick<Release, 'targets'>,
+  serverId: string,
+): boolean {
+  const targets = resolveReleaseTargetsSummary(release)
+  if (!targets) return false
+  return targets.truncated && !targets.preview.some((item) => item.server_id === serverId)
+}
+
 /** app_id → 应用名：列表页一次拉取应用列表后建表复用，避免每行发一次请求。 */
 export function buildAppNameMap(apps: readonly AppItem[]): Map<string, string> {
   const map = new Map<string, string>()

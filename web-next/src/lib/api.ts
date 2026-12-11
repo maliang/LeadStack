@@ -1258,6 +1258,14 @@ export interface DeployPreset {
 export interface ReleaseFilters {
   app_id?: string
   status?: ReleaseStatus | ''
+  /**
+   * 只看这一台服务器参与过的发布（服务器详情「发布」tab 的数据源）。
+   *
+   * 与「授权范围」是两回事：后端用精确 `EXISTS` 过滤，范围外的服务器直接回与
+   * 「确实没有发布」逐字节一致的空列表（不 403/404、不带 empty_reason），
+   * 前端按自己的空态文案渲染即可。
+   */
+  server_id?: string
   limit?: number
   /** 不透明游标（后端编解码）；只在翻页时传，首屏不传。 */
   cursor?: string
@@ -1927,6 +1935,8 @@ function fetchReleaseListing(filters: ReleaseFilters): Promise<ReleaseListing> {
   const params = new URLSearchParams()
   if (filters.app_id) params.set('app_id', filters.app_id)
   if (filters.status) params.set('status', filters.status)
+  // 单机过滤（服务器详情「发布」tab）：空值不传，全局列表形状与条数零回归。
+  if (filters.server_id) params.set('server_id', filters.server_id)
   if (filters.limit) params.set('limit', String(filters.limit))
   // cursor 只在翻页时传：首屏不传，旧后端仍是 {data:[...]}，不需要兼容分支。
   if (filters.cursor) params.set('cursor', filters.cursor)

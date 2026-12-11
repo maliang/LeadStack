@@ -67,15 +67,15 @@ export function useReleases(
     limit?: number
     /** > 0 时启用游标分页：首屏与每页条数 */
     pageSize?: number
-    /** 服务端筛选（应用 / 状态）：变化后自动回到第 1 页 */
-    filters?: () => { app_id?: string; status?: string }
+    /** 服务端筛选（应用 / 状态 / 单台服务器）：变化后自动回到第 1 页 */
+    filters?: () => { app_id?: string; status?: string; server_id?: string }
     pollIntervalMs?: number
   } = {},
 ): ReleasesApi {
   const enabled = options.enabled ?? (() => true)
   const pageSize = options.pageSize ?? 0
   const paged = pageSize > 0
-  const filters = options.filters ?? ((): { app_id?: string; status?: string } => ({}))
+  const filters = options.filters ?? ((): { app_id?: string; status?: string; server_id?: string } => ({}))
   const limit = options.limit ?? (paged ? pageSize : 200)
   const releases = ref<Release[]>([])
   const emptyReason = ref<ReleaseEmptyReason | null>(null)
@@ -98,6 +98,8 @@ export function useReleases(
     return api.releaseListing({
       app_id: active.app_id || undefined,
       status: (active.status ?? '') as ReleaseStatus | '',
+      // 单机过滤（服务器详情「发布」tab）：由后端 SQL 精确过滤，未传时行为不变。
+      server_id: active.server_id || undefined,
       limit,
       ...(cursor ? { cursor } : {}),
     })
@@ -227,7 +229,7 @@ export function useReleases(
     // 服务端筛选变化（应用 / 状态）：成员与顺序都由后端决定，必须回到第 1 页重读，
     // 否则会在旧游标上叠加新条件，出现「第 2 页空」这种假空页。
     const stopFilters = watch(
-      () => [filters().app_id ?? '', filters().status ?? ''].join('\u0000'),
+      () => [filters().app_id ?? '', filters().status ?? '', filters().server_id ?? ''].join('\u0000'),
       () => {
         pages.value = 1
         nextCursor = ''

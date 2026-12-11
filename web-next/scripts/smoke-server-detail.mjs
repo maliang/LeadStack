@@ -705,7 +705,9 @@ async function run() {
     await page.waitForSelector('.ls-detail__title', { timeout: 15000 })
     check('详情页渲染标题', (await page.locator('.ls-detail__title').innerText()).includes('alpha-node'))
     check('详情只拉一次 /servers/{id}', state.detailCalls === 1, `${state.detailCalls} 次`)
-    check('七个 tab 都在', (await page.locator('.ls-tabs__btn').count()) === 7, String(await page.locator('.ls-tabs__btn').count()))
+    // IDE-35 新增「发布」tab：8 个（概览/账号/安全/发布/日志/备份/一键登录/登录信息）
+    check('八个 tab 都在', (await page.locator('.ls-tabs__btn').count()) === 8, String(await page.locator('.ls-tabs__btn').count()))
+    check('「发布」tab 在 tab 栏里', (await page.locator('#server-tab-releases').count()) === 1)
     await shot(page, '01-overview')
     check('概览 tab 默认选中', (await page.locator('#server-tab-overview').getAttribute('aria-selected')) === 'true')
 
