@@ -38,6 +38,60 @@ func (e *testEnv) appDetail(jwt, appID string) appPayload {
 	return app
 }
 
+// setReleaseCreatedAt 显式改写一条发布的 created_at（毫秒）。
+//
+// 为什么测试要这么做：POST /releases 的 created_at 取 store.NowMS()，连续两次创建
+// 常常落在**同一毫秒**，此时生产排序 `ORDER BY created_at DESC, id DESC` 退化为
+// 按 id（ULID 字符串）比较；而同一毫秒内 ULID 的随机段与创建先后无关，于是
+// 「谁是最新发布」在两次 CI 之间随机翻转。测试要断言的是「取哪一条」，
+// 就必须自己钉住 created_at，而不是指望两次调用跨过毫秒边界。
+//
+// 这里直接走 store 暴露的 *sql.DB，不在生产存储层为测试开钩子。
+func (e *testEnv) setReleaseCreatedAt(releaseID string, createdAt int64) {
+	e.t.Helper()
+	if _, err := e.st.DB().ExecContext(context.Background(),
+		`UPDATE releases SET created_at = ? WHERE id = ?`, createdAt, releaseID); err != nil {
+		e.t.Fatalf("设置发布 %s 的 created_at 失败: %v", releaseID, err)
+	}
+}
+
+// createReleaseVia 通过接口创建一条只打一台服务器的发布，返回发布记录。
+func (e *testEnv) createReleaseVia(jwt, appID, templateID, serverID, version string) store.Release {
+	e.t.Helper()
+	status, raw := e.request(http.MethodPost, "/api/v1/releases", jwt, map[string]any{
+		"app_id": appID, "template_id": templateID, "version": version,
+		"server_ids": []string{serverID},
+	})
+	if status != http.StatusCreated {
+		e.t.Fatalf("创建发布 %s 失败: status=%d body=%s", version, status, raw)
+	}
+	var out struct {
+		Data createReleaseResponse `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		e.t.Fatalf("解析发布响应失败: %v", err)
+	}
+	return out.Data.Release
+}
+
+// releaseListIDs 取发布列表的 ID 顺序（用于核对「列表与 last_release 同一口径」）。
+func (e *testEnv) releaseListIDs(jwt, query string) []string {
+	e.t.Helper()
+	status, raw := e.request(http.MethodGet, "/api/v1/releases"+query, jwt, nil)
+	if status != http.StatusOK {
+		e.t.Fatalf("查询发布列表失败: status=%d body=%s", status, raw)
+	}
+	var list []struct {
+		ID string `json:"id"`
+	}
+	decodeData(e.t, raw, &list)
+	ids := make([]string, 0, len(list))
+	for _, item := range list {
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
 // assertAppStatsFieldsPresent 断言两个新字段恒出现（不省略、不改形状）。
 func assertAppStatsFieldsPresent(t *testing.T, raw []byte, where string) {
 	t.Helper()
@@ -176,11 +230,17 @@ func TestAppPayloadLastReleaseMatchesReleaseDetail(t *testing.T) {
 	}
 
 	older := createRelease("1.0.0")
-	// 拉开时间差，保证 created_at 排序稳定（同一毫秒内会退化为按 id 排序）。
 	env.st.UpdateReleaseStatus(ctx, older.ID, store.ReleaseStatusSuccess, nil, nil)
 	newer := createRelease("1.2.3")
-	started := store.NowMS() - 1500
-	finished := store.NowMS()
+	// 显式写入不同的 created_at，让「最新一条」不依赖时钟精度。
+	// 只推进状态（原实现的做法）并不会改 created_at，两句创建若落在同一毫秒，
+	// 排序就退化为按 id 比较，断言会随机翻转——这正是本单要修的非确定性。
+	base := store.NowMS()
+	env.setReleaseCreatedAt(older.ID, base-2000)
+	env.setReleaseCreatedAt(newer.ID, base-1000)
+	// 起止时间跟着注入的 created_at 走，保持「创建 → 开始 → 结束」的真实顺序。
+	started := base - 900
+	finished := base + 100
 	if err := env.st.UpdateReleaseStatus(ctx, newer.ID, store.ReleaseStatusSuccess, &started, &finished); err != nil {
 		t.Fatalf("更新发布状态失败: %v", err)
 	}
@@ -216,6 +276,85 @@ func TestAppPayloadLastReleaseMatchesReleaseDetail(t *testing.T) {
 	// 列表与详情必须给出同一份最新发布
 	if listLast := env.appsByID(jwt)[app.ID].LastRelease; listLast == nil || listLast.ID != newer.ID {
 		t.Fatalf("列表的 last_release 与详情不一致：%+v", listLast)
+	}
+	// 与发布列表共用同一排序口径（created_at DESC, id DESC）：首行必须就是它
+	if ids := env.releaseListIDs(jwt, "?app_id="+app.ID); len(ids) == 0 || ids[0] != newer.ID {
+		t.Fatalf("发布列表首行应为最新发布 %s，实际 %v", newer.ID, ids)
+	}
+}
+
+// TestAppPayloadLastReleasePrefersCreatedAtOverID 守护生产排序的第一顺位（IDE-52）：
+// created_at 不同时，取 created_at 更大的那条，**即使它的 id 更小**。
+// 断言按 id 大小动态构造，所以「id 更大的是更早的发布」这一危险组合每次都会被执行到。
+func TestAppPayloadLastReleasePrefersCreatedAtOverID(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.login()
+	srv := env.createServerVia(jwt, map[string]any{"name": "rel-order", "host": "10.91.1.1", "mode": "agent"})
+	tmpl := env.createTemplateVia(jwt, "binary 部署", "binary", "mkdir -p {{RELEASE_DIR}}")
+	app := env.createAppWithTagsVia(jwt, "排序应用", "order-app", nil)
+
+	first := env.createReleaseVia(jwt, app.ID, tmpl.ID, srv.ID, "1.0.0")
+	second := env.createReleaseVia(jwt, app.ID, tmpl.ID, srv.ID, "1.0.1")
+
+	// 让 id 最大的那条成为**更早**的发布：created_at 必须压过 id 的比较结果。
+	older, newer := first, second
+	if second.ID > first.ID {
+		older, newer = second, first
+	}
+	base := store.NowMS()
+	env.setReleaseCreatedAt(older.ID, base-2000)
+	env.setReleaseCreatedAt(newer.ID, base-1000)
+
+	last := env.appDetail(jwt, app.ID).LastRelease
+	if last == nil {
+		t.Fatalf("应用已有发布，last_release 不应为 null")
+	}
+	if last.ID != newer.ID {
+		t.Fatalf("created_at 不同时应取 created_at 更大的一条（%s / %s），实际 %s / %s："+
+			"排序首顺位不能退化成按 id 比较", newer.ID, newer.Version, last.ID, last.Version)
+	}
+	if ids := env.releaseListIDs(jwt, "?app_id="+app.ID); len(ids) < 2 || ids[0] != newer.ID {
+		t.Fatalf("发布列表首行应为 %s，实际 %v", newer.ID, ids)
+	}
+}
+
+// TestAppPayloadLastReleaseSameMillisecondTieBreaksByID 守护同毫秒的既定行为（IDE-52）：
+// created_at 完全相同时，按 id DESC 取（与发布列表 ORDER BY created_at DESC, id DESC 一致）。
+// 把原来「随机翻转」的场景变成显式断言的确定行为——CI 不再靠运气绿。
+func TestAppPayloadLastReleaseSameMillisecondTieBreaksByID(t *testing.T) {
+	env := newTestEnv(t)
+	jwt := env.login()
+	srv := env.createServerVia(jwt, map[string]any{"name": "rel-tie", "host": "10.91.2.1", "mode": "agent"})
+	tmpl := env.createTemplateVia(jwt, "binary 部署", "binary", "mkdir -p {{RELEASE_DIR}}")
+	app := env.createAppWithTagsVia(jwt, "同毫秒应用", "tie-app", nil)
+
+	one := env.createReleaseVia(jwt, app.ID, tmpl.ID, srv.ID, "2.0.0")
+	two := env.createReleaseVia(jwt, app.ID, tmpl.ID, srv.ID, "2.0.1")
+
+	// 同一毫秒：这正是线上/CI 里两次创建落在一起时的真实形态。
+	same := store.NowMS()
+	env.setReleaseCreatedAt(one.ID, same)
+	env.setReleaseCreatedAt(two.ID, same)
+
+	// 既定行为：created_at 相同时 id DESC，即 ULID 字符串更大的那条胜出。
+	want := one
+	if two.ID > one.ID {
+		want = two
+	}
+
+	last := env.appDetail(jwt, app.ID).LastRelease
+	if last == nil {
+		t.Fatalf("应用已有发布，last_release 不应为 null")
+	}
+	if last.ID != want.ID {
+		t.Fatalf("同毫秒时应按 id DESC 取 %s，实际 %s（created_at 相同，排序必须确定）", want.ID, last.ID)
+	}
+	if last.CreatedAt != same {
+		t.Fatalf("last_release.created_at 应为测试写入的 %d，实际 %d", same, last.CreatedAt)
+	}
+	// 列表与 last_release 必须给出同一条：两处口径完全一致
+	if ids := env.releaseListIDs(jwt, "?app_id="+app.ID); len(ids) < 2 || ids[0] != want.ID {
+		t.Fatalf("发布列表首行应为 %s（同毫秒按 id DESC），实际 %v", want.ID, ids)
 	}
 }
 
