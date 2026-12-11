@@ -202,14 +202,18 @@ async function requestPaged<T>(
       : dataRecord
         ? extractList(dataRecord, ['logs', 'items', 'entries', 'runs'])
         : []
-  const pageRaw = toRecord(record?.page) ?? toRecord(dataRecord?.page)
-  const page: PageInfo | null = pageRaw
-    ? {
-        next_cursor: toText(pageRaw.next_cursor ?? pageRaw.nextCursor),
-        has_more: toBool(pageRaw.has_more ?? pageRaw.hasMore),
-      }
-    : null
+  const page = toPageInfo(record?.page) ?? toPageInfo(dataRecord?.page)
   return { items: itemsRaw.map(normalize), page }
+}
+
+/** 分页元信息归一（`page` 可能与 `data` 同级，也可能在 `data.page`）；缺失返回 null。 */
+function toPageInfo(input: unknown): PageInfo | null {
+  const raw = toRecord(input)
+  if (!raw) return null
+  return {
+    next_cursor: toText(raw.next_cursor ?? raw.nextCursor),
+    has_more: toBool(raw.has_more ?? raw.hasMore),
+  }
 }
 
 /**
@@ -1255,6 +1259,8 @@ export interface ReleaseFilters {
   app_id?: string
   status?: ReleaseStatus | ''
   limit?: number
+  /** 不透明游标（后端编解码）；只在翻页时传，首屏不传。 */
+  cursor?: string
 }
 
 /**
@@ -1272,6 +1278,8 @@ export interface ReleaseListing {
   releases: Release[]
   /** null = 无特殊语义（全局范围无记录，或调用方自带筛选条件）。 */
   emptyReason: ReleaseEmptyReason | null
+  /** 分页元信息；null = 没走分页（未传 limit/cursor 的旧响应）。 */
+  page: PageInfo | null
 }
 
 
@@ -1920,6 +1928,8 @@ function fetchReleaseListing(filters: ReleaseFilters): Promise<ReleaseListing> {
   if (filters.app_id) params.set('app_id', filters.app_id)
   if (filters.status) params.set('status', filters.status)
   if (filters.limit) params.set('limit', String(filters.limit))
+  // cursor 只在翻页时传：首屏不传，旧后端仍是 {data:[...]}，不需要兼容分支。
+  if (filters.cursor) params.set('cursor', filters.cursor)
   const suffix = params.toString() ? `?${params.toString()}` : ''
   return request<unknown>(`/releases${suffix}`, { rawPayload: true }).then((raw) => {
     const record = toRecord(raw)
@@ -1936,6 +1946,7 @@ function fetchReleaseListing(filters: ReleaseFilters): Promise<ReleaseListing> {
         reason === 'scope_empty' || reason === 'scope_no_match'
           ? (reason as ReleaseEmptyReason)
           : null,
+      page: toPageInfo(record?.page) ?? toPageInfo(toRecord(data)?.page),
     }
   })
 }

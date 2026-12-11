@@ -477,6 +477,13 @@ export function resolveReleaseTargetsSummary(
   }
 }
 
+/** 一次发布的目标台数：优先后端聚合 total，退到 targets.target_count，最后按 run 明细。 */
+export function releaseTotalTargets(
+  release: Pick<Release, 'runs_summary' | 'targets' | 'runs'>,
+): number {
+  return release.runs_summary?.total ?? release.targets?.target_count ?? release.runs?.length ?? 0
+}
+
 /** 目标服务器显示名：无名（已删除 / 范围外）时用 ID 兜底，绝不渲染空白。 */
 export function releaseTargetLabel(target: Pick<ReleaseTargetPreview, 'server_id' | 'server_name'>): string {
   const name = target.server_name.trim()

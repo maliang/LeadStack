@@ -432,6 +432,13 @@ const deploy: Record<string, string> = {
   'releases.noMatchTitle': 'No matching releases',
   'releases.noMatchText': 'Try another keyword or adjust the filters.',
   'releases.tableCaption': 'Release list',
+  'releases.loadMore': 'Load more',
+  'releases.loadingMore': 'Loading…',
+  'releases.loadedCount': '{count} loaded',
+  'releases.totalCount': '{count} in total',
+  'releases.searchCount': '{shown} matching ({count} loaded)',
+  'releases.searchScopeHint':
+    'Search only covers the {count} loaded records; load more to search older ones.',
   'release.canaryBadge': 'Canary {count}/{total}',
   'release.progress.label': 'Release progress',
   'release.progress.success': 'Succeeded',
@@ -449,6 +456,9 @@ const deploy: Record<string, string> = {
     'Servers that never ran are counted as canceled when a canary hold is canceled or the release is aborted',
   'release.progress.hint':
     'Fixed order: succeeded / failed / in progress / canceled; the four always add up to the total',
+  'release.progress.sourceRuns': 'From run details',
+  'release.progress.sourceRunsHint':
+    'The list endpoint returned no runs_summary (older backend), so counts come from the run details',
   'release.progress.retryNamed': 'Retry loading progress for {app} v{version}',
   'release.targets.label': 'Target servers',
   'release.targets.count': '{count} servers',

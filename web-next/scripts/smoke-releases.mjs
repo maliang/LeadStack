@@ -189,7 +189,86 @@ function liveState(releases) {
     onListCall: null,
     onDetailCall: null,
     onLogsCall: null,
+    /** true = 模拟旧后端：不分页、不返回 runs_summary / targets（兼容性用例） */
+    legacyList: false,
+    /** 空列表时的归因（后端 empty_reason 原样透出） */
+    emptyReason: null,
+    moreFailNext: 0,
   }
+}
+
+/** 按 run 明细聚合出后端 `runs_summary` 的形状（列表接口的真实口径）。 */
+function summarizeRuns(runs) {
+  const summary = { success: 0, failed: 0, active: 0, canceled: 0, total: runs.length }
+  for (const run of runs) {
+    if (run.status === 'success') summary.success += 1
+    else if (run.status === 'failed') summary.failed += 1
+    else if (run.status === 'canceled') summary.canceled += 1
+    else summary.active += 1
+  }
+  return summary
+}
+
+/**
+ * 列表项：与真实后端一致——**不带 runs**，只带 `runs_summary` + `targets`（前 3 台）。
+ * 这样冒烟就是在验证「前端只吃聚合字段」，而不是偷偷用 run 明细兜底。
+ */
+function listItem(release) {
+  const { runs, runs_summary: summary, targets, ...rest } = release
+  const detailRuns = runs ?? []
+  const servers = targets?.servers
+    ?? detailRuns.slice(0, 3).map((run) => ({ server_id: run.server_id, server_name: run.server_name ?? '', status: run.status }))
+  return {
+    ...rest,
+    runs_summary: summary ?? summarizeRuns(detailRuns),
+    targets: { target_count: targets?.target_count ?? detailRuns.length, servers },
+  }
+}
+
+const encodeCursor = (offset) => Buffer.from(String(offset), 'utf8').toString('base64')
+const decodeCursor = (cursor) => {
+  if (!cursor) return 0
+  const offset = Number(Buffer.from(String(cursor), 'base64').toString('utf8'))
+  return Number.isFinite(offset) && offset >= 0 ? offset : 0
+}
+
+/**
+ * 120 条发布：分页用例的数据底座。
+ * 状态分布固定——success 60 / failed 48 / canceled 12，让「按状态筛选后翻页」有 3 页可读。
+ */
+function makeManyReleases(count) {
+  const now = Date.now()
+  return Array.from({ length: count }, (_, index) => {
+    const status = index % 10 === 3 ? 'canceled' : index % 2 === 1 ? 'failed' : 'success'
+    return {
+      id: `rel-many-${index + 1}`,
+      app_id: index % 3 === 0 ? 'app-api' : 'app-shop',
+      template_id: 'tpl-1',
+      template_name: '二进制发布',
+      version: `9.${Math.floor(index / 10)}.${index % 10}`,
+      status,
+      strategy: 'all',
+      canary_count: 0,
+      hold_seconds: 0,
+      concurrency: 1,
+      created_at: now - index * 60_000,
+      started_at: now - index * 60_000,
+      finished_at: status === 'canceled' ? null : now - index * 60_000 + 30_000,
+      runs: [
+        {
+          id: `run-many-${index + 1}`,
+          release_id: `rel-many-${index + 1}`,
+          server_id: 'srv-alpha',
+          server_name: 'alpha-node',
+          status,
+          started_at: now - index * 60_000,
+          finished_at: null,
+          message: '',
+          failed_step: null,
+        },
+      ],
+    }
+  })
 }
 
 /**
@@ -273,7 +352,33 @@ async function installMockApi(context, state) {
         state.listFailNext -= 1
         return json(500, { error: { code: 'internal', message: 'mock 500' } })
       }
-      return json(200, { data: state.releases })
+      const limitParam = url.searchParams.get('limit')
+      const cursorParam = url.searchParams.get('cursor')
+      const appId = url.searchParams.get('app_id')
+      const status = url.searchParams.get('status')
+      let rows = state.releases.slice()
+      if (appId) rows = rows.filter((item) => item.app_id === appId)
+      if (status) rows = rows.filter((item) => item.status === status)
+      if (state.legacyList) {
+        // 旧后端：不分页、不认 cursor，列表项也不带聚合字段（前端必须降级而不是报 0）。
+        return json(200, { data: rows })
+      }
+      if (!limitParam && !cursorParam) {
+        return json(200, { data: rows.map(listItem) })
+      }
+      const limit = Math.min(Math.max(Number(limitParam) || 20, 1), 50)
+      if (cursorParam && state.moreFailNext > 0) {
+        state.moreFailNext -= 1
+        return json(500, { error: { code: 'internal', message: 'mock load-more 500' } })
+      }
+      const offset = decodeCursor(cursorParam)
+      const page = rows.slice(offset, offset + limit)
+      const hasMore = offset + page.length < rows.length
+      return json(200, {
+        data: page.map(listItem),
+        page: { has_more: hasMore, next_cursor: hasMore ? encodeCursor(offset + page.length) : null },
+        ...(rows.length === 0 && state.emptyReason ? { empty_reason: state.emptyReason } : {}),
+      })
     }
     if (path === '/api/v1/releases/preview' && method === 'POST') {
       const body = JSON.parse(request.postData() || '{}')
@@ -375,6 +480,38 @@ async function installMockApi(context, state) {
   })
 }
 
+/** 一次发布 5 台（3 成功 1 失败 1 取消），最后一台的服务器已被删除。 */
+function fiveTargetRelease() {
+  const now = Date.now()
+  const statuses = ['success', 'success', 'success', 'failed', 'canceled']
+  return {
+    id: 'rel-five',
+    app_id: 'app-shop',
+    template_id: 'tpl-1',
+    template_name: '二进制发布',
+    version: '7.0.0',
+    status: 'failed',
+    strategy: 'all',
+    canary_count: 0,
+    hold_seconds: 0,
+    concurrency: 2,
+    created_at: now - 60_000,
+    started_at: now - 60_000,
+    finished_at: now - 30_000,
+    runs: statuses.map((status, index) => ({
+      id: `run-five-${index + 1}`,
+      release_id: 'rel-five',
+      server_id: index === 4 ? 'srv-gone' : `srv-five-${index + 1}`,
+      server_name: index === 4 ? '' : `node-${index + 1}`,
+      status,
+      started_at: now - 60_000,
+      finished_at: index === 2 ? null : now - 30_000,
+      message: '',
+      failed_step: status === 'failed' ? 'healthcheck' : null,
+    })),
+  }
+}
+
 async function run() {
   const { dist, ready } = resolveDist(WEB_ROOT, flag)
   if (!ready) {
@@ -419,6 +556,9 @@ async function run() {
     onListCall: null,
     onDetailCall: null,
     onLogsCall: null,
+    legacyList: false,
+    emptyReason: null,
+    moreFailNext: 0,
   }
 
   try {
@@ -873,6 +1013,235 @@ async function run() {
       `${detailCallsBeforeLeave} → ${detailCallsAfterLeave}`,
     )
     await e.context.close()
+
+    // 17) 游标分页：120 条 → 首屏 20、逐页追加到底、无重复无遗漏
+    const manyState = liveState(makeManyReleases(120))
+    const paged = await openLivePage(env, manyState, '/releases')
+    await paged.page.waitForSelector('.ls-deploy__row', { timeout: 15000 })
+    // 只取发布列表页自己发的分页请求：首页总览也会预取 /releases（limit=5），不混进来。
+    const listCalls = (list) =>
+      list.filter((call) => {
+        if (call.method !== 'GET' || call.path !== '/api/v1/releases') return false
+        return new URL(call.url).searchParams.get('limit') === '20'
+      })
+    const firstListCall = listCalls(paged.calls)[0]
+    const firstParams = new URL(firstListCall.url).searchParams
+    check(
+      '首屏请求带 limit=20 且不带 cursor',
+      firstParams.get('limit') === '20' && firstParams.get('cursor') === null,
+      firstListCall.url,
+    )
+    const firstPageRows = await paged.page.locator('.ls-deploy__row').count()
+    check('首屏只渲染 20 条', firstPageRows === 20, `${firstPageRows} 条`)
+    check('有下一页时显示加载更多', (await paged.page.locator('#releases-load-more').count()) === 1)
+    check(
+      '计数文案说的是已加载而不是总数',
+      (await paged.page.locator('[data-testid="releases-count"]').innerText()).includes('已加载 20 条'),
+      await paged.page.locator('[data-testid="releases-count"]').innerText(),
+    )
+    let clicks = 0
+    while (await paged.page.locator('#releases-load-more').count()) {
+      const before = await paged.page.locator('.ls-deploy__row').count()
+      await paged.page.click('#releases-load-more')
+      // 每一页都必须真的新增行：若中间出现空页，这里会超时而不是默默通过。
+      await paged.page.waitForFunction(
+        (expected) => document.querySelectorAll('.ls-deploy__row').length > expected,
+        before,
+        { timeout: 5000 },
+      )
+      clicks += 1
+      if (clicks > 10) break
+    }
+    const allIds = await paged.page.$$eval('.ls-deploy__row', (rows) => rows.map((row) => row.getAttribute('data-release-id')))
+    check('翻到底共 120 条', allIds.length === 120, `${allIds.length} 条`)
+    check('逐页追加无重复', new Set(allIds).size === 120, `唯一 ${new Set(allIds).size} 条`)
+    check('has_more=false 后加载更多消失', (await paged.page.locator('#releases-load-more').count()) === 0)
+    check(
+      '到底后计数文案给总数',
+      (await paged.page.locator('[data-testid="releases-count"]').innerText()).includes('共 120 条'),
+      await paged.page.locator('[data-testid="releases-count"]').innerText(),
+    )
+    const pagedSeqs = listCalls(paged.calls).map((call) => new URL(call.url).searchParams.get('cursor'))
+    check(
+      '每次加载更多都带上一页的 next_cursor',
+      pagedSeqs.length === 6 && pagedSeqs.slice(1).every((cursor) => cursor !== null && cursor !== ''),
+      pagedSeqs.map((cursor) => (cursor === null ? '∅' : 'c')).join(','),
+    )
+    await paged.context.close()
+
+    // 18) 状态筛选跨页保持：筛选下沉到服务端，第 2 页不空且条件不被丢掉
+    const filterState = liveState(makeManyReleases(120))
+    const filtered = await openLivePage(env, filterState, '/releases')
+    await filtered.page.waitForSelector('.ls-deploy__row', { timeout: 15000 })
+    await filtered.page.selectOption('#releases-status', 'failed')
+    await filtered.page.waitForFunction(
+      () => document.querySelectorAll('.ls-deploy__row').length === 20,
+      null,
+      { timeout: 5000 },
+    )
+    const filteredListCall = listCalls(filtered.calls).at(-1)
+    check(
+      '状态筛选传到服务端',
+      new URL(filteredListCall.url).searchParams.get('status') === 'failed',
+      filteredListCall.url,
+    )
+    await filtered.page.waitForSelector('#releases-load-more', { timeout: 5000 })
+    await filtered.page.click('#releases-load-more')
+    await filtered.page.waitForFunction(
+      () => document.querySelectorAll('.ls-deploy__row').length === 40,
+      null,
+      { timeout: 5000 },
+    )
+    check('筛选后第 2 页非空（20 → 40 条）', (await filtered.page.locator('.ls-deploy__row').count()) === 40)
+    check(
+      '筛选条件翻页后仍保持',
+      (await filtered.page.locator('#releases-status').inputValue()) === 'failed',
+    )
+    const pageTwoCall = listCalls(filtered.calls).at(-1)
+    check(
+      '第 2 页请求同时带 status 与 cursor',
+      new URL(pageTwoCall.url).searchParams.get('status') === 'failed' &&
+        Boolean(new URL(pageTwoCall.url).searchParams.get('cursor')),
+      pageTwoCall.url,
+    )
+    const filteredRowsText = await filtered.page.locator('.ls-deploy__row').allInnerTexts()
+    check(
+      '翻页后每一行都满足状态筛选',
+      filteredRowsText.every((text) => text.includes('失败')),
+      filteredRowsText.slice(0, 1).join(' | ').replace(/\s+/g, ' ').slice(0, 80),
+    )
+    await filtered.context.close()
+
+    // 19) 四态进度（合计等于总数）+ 目标服务器列可展开全量 + 已删除服务器 ID 兜底
+    const fiveState = liveState([fiveTargetRelease()])
+    const five = await openLivePage(env, fiveState, '/releases')
+    await five.page.waitForSelector('.ls-deploy__row[data-release-id="rel-five"]', { timeout: 15000 })
+    const fiveRow = five.page.locator('.ls-deploy__row[data-release-id="rel-five"]')
+    const counts = await fiveRow.locator('.ls-relprogress__num').allInnerTexts()
+    check('进度渲染四段', counts.length === 4, counts.join('/'))
+    check('四段为 3/1/0/1（含已取消）', counts.join('/') === '3/1/0/1', counts.join('/'))
+    check('进度合计等于总数', (await fiveRow.innerText()).includes('共 5 台'))
+    check('取消态有 tooltip 解释', (await fiveRow.locator('.ls-relprogress').getAttribute('title') ?? '').includes('已取消'))
+    const fiveText = await fiveRow.innerText()
+    check('目标服务器列显示 5 台 + 前 3 个名称', fiveText.includes('5 台') && fiveText.includes('node-1') && fiveText.includes('node-3'), fiveText.replace(/\s+/g, ' ').slice(0, 120))
+    await fiveRow.locator('.ls-reltargets__toggle').click()
+    await five.page.waitForSelector('[id="release-targets-rel-five"] .ls-reltargets--expanded', { timeout: 5000 })
+    const panel = five.page.locator('[id="release-targets-rel-five"]')
+    await panel.locator('.ls-reltargets__item--expanded').first().waitFor({ timeout: 5000 })
+    const panelItems = await panel.locator('.ls-reltargets__item--expanded').count()
+    check('展开后列出全量 5 台', panelItems === 5, `${panelItems} 台`)
+    check(
+      '已删除服务器用 ID 兜底并标注',
+      (await panel.innerText()).includes('srv-gone') && (await panel.innerText()).includes('服务器已删除'),
+      (await panel.innerText()).replace(/\s+/g, ' ').slice(0, 120),
+    )
+    await five.context.close()
+
+    // 20) 轮询只刷新已加载页：状态会更新，但分页位置不回退
+    const pollState = liveState(makeManyReleases(40))
+    pollState.releases[0].status = 'running'
+    pollState.releases[0].runs[0].status = 'running'
+    const sticky = await openLivePage(env, pollState, '/releases')
+    await sticky.page.waitForSelector('.ls-deploy__row[data-release-id="rel-many-1"]', { timeout: 15000 })
+    await sticky.page.click('#releases-load-more')
+    await sticky.page.waitForFunction(() => document.querySelectorAll('.ls-deploy__row').length === 40, null, {
+      timeout: 5000,
+    })
+    pollState.onListCall = (state) => {
+      state.onListCall = null
+      state.releases[0].status = 'success'
+      state.releases[0].runs[0].status = 'success'
+    }
+    let polled = true
+    await sticky.page
+      .waitForFunction(
+        () =>
+          (document.querySelector('.ls-deploy__row[data-release-id="rel-many-1"]')?.textContent ?? '').includes(
+            '成功',
+          ),
+        null,
+        { timeout: 8000 },
+      )
+      .catch(() => {
+        polled = false
+      })
+    check('轮询把进行中的发布推进到成功', polled)
+    check(
+      '轮询不清空已加载页（仍为 40 条）',
+      (await sticky.page.locator('.ls-deploy__row').count()) === 40,
+      `${await sticky.page.locator('.ls-deploy__row').count()} 条`,
+    )
+    const stickyIds = await sticky.page.$$eval('.ls-deploy__row', (rows) =>
+      rows.map((row) => row.getAttribute('data-release-id')),
+    )
+    check(
+      '轮询后分页位置不回退（首行尾行不变）',
+      stickyIds[0] === 'rel-many-1' && stickyIds.at(-1) === 'rel-many-40',
+      `${stickyIds[0]} … ${stickyIds.at(-1)}`,
+    )
+    await sticky.context.close()
+
+    // 21) 旧响应兼容：无 runs_summary / targets 时降级标注，绝不显示 0
+    const legacyState = liveState(makeReleases())
+    legacyState.legacyList = true
+    const legacy = await openLivePage(env, legacyState, '/releases')
+    await legacy.page.waitForSelector('.ls-deploy__row[data-release-id="rel-success"]', { timeout: 15000 })
+    const legacyRow = legacy.page.locator('.ls-deploy__row[data-release-id="rel-success"]')
+    const legacyCounts = await legacyRow.locator('.ls-relprogress__num').allInnerTexts()
+    check('旧响应按 run 明细统计进度', legacyCounts.join('/') === '1/0/0/0', legacyCounts.join('/'))
+    check('旧响应标注统计来源', (await legacyRow.innerText()).includes('按明细统计'))
+    const legacyText = await legacyRow.innerText()
+    check(
+      '无 targets 时目标服务器列给占位而非 0 台',
+      legacyText.includes('目标服务器不可用') && !legacyText.includes('0 台'),
+      legacyText.replace(/\s+/g, ' ').slice(0, 120),
+    )
+    await legacy.context.close()
+
+    // 22) 空列表仍按 empty_reason 区分「授权范围为空」与「范围内暂无记录」
+    const emptyScope = liveState([])
+    emptyScope.emptyReason = 'scope_empty'
+    const emptyScopePage = await openLivePage(env, emptyScope, '/releases')
+    await emptyScopePage.page.waitForSelector('.ls-empty__title', { timeout: 15000 })
+    const emptyScopeTitle = await emptyScopePage.page.locator('.ls-empty__title').innerText()
+    check('范围为空时空态说明是授权范围问题', emptyScopeTitle.includes('授权'), emptyScopeTitle)
+    check(
+      '范围为空时不引导发起发布',
+      (await emptyScopePage.page.locator('.ls-empty .ls-btn--primary').count()) === 0,
+    )
+    await emptyScopePage.context.close()
+
+    const emptyNoMatch = liveState([])
+    emptyNoMatch.emptyReason = 'scope_no_match'
+    const emptyNoMatchPage = await openLivePage(env, emptyNoMatch, '/releases')
+    await emptyNoMatchPage.page.waitForSelector('.ls-empty__title', { timeout: 15000 })
+    const emptyNoMatchTitle = await emptyNoMatchPage.page.locator('.ls-empty__title').innerText()
+    check(
+      '范围内无记录与范围为空文案不同',
+      emptyNoMatchTitle !== emptyScopeTitle && emptyNoMatchTitle.includes('暂无发布'),
+      emptyNoMatchTitle,
+    )
+    await emptyNoMatchPage.context.close()
+
+    // 23) 加载更多失败：只报这一页，已加载记录不清空且可重试
+    const moreFail = liveState(makeManyReleases(60))
+    const moreFailPage = await openLivePage(env, moreFail, '/releases')
+    await moreFailPage.page.waitForSelector('#releases-load-more', { timeout: 15000 })
+    moreFail.moreFailNext = 1
+    await moreFailPage.page.click('#releases-load-more')
+    await moreFailPage.page.waitForSelector('[data-testid="releases-more-error"]', { timeout: 5000 })
+    check('加载更多失败给出错误提示', (await moreFailPage.page.locator('[data-testid="releases-more-error"]').count()) === 1)
+    check(
+      '加载更多失败不清空已加载记录',
+      (await moreFailPage.page.locator('.ls-deploy__row').count()) === 20,
+      `${await moreFailPage.page.locator('.ls-deploy__row').count()} 条`,
+    )
+    await moreFailPage.page.locator('[data-testid="releases-more-error"] .ls-btn').click()
+    await moreFailPage.page.waitForFunction(() => document.querySelectorAll('.ls-deploy__row').length === 40, null, {
+      timeout: 5000,
+    })
+    check('重试后继续追加成功', (await moreFailPage.page.locator('.ls-deploy__row').count()) === 40)
+    await moreFailPage.context.close()
 
     check('无未捕获异常', pageErrors.length === 0, pageErrors.join(' / ').slice(0, 160))
     await context.close()
