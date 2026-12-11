@@ -13,14 +13,13 @@ import (
 
 	"github.com/maliang/leadstack/internal/backup"
 	"github.com/maliang/leadstack/internal/config"
+	"github.com/maliang/leadstack/internal/store"
 )
 
 // currentSchemaVersion 是当前程序支持的最高迁移版本，用于拒绝「来自更新版本」的备份。
 //
-// 维护约定：internal/store/migrations 新增迁移时同步 +1（当前最高为 0021）。
-// 说明：internal/store 未导出 schema 版本常量（本轮写文件范围不含 store），
-// 若后续 store 导出该值，这里应改为调用它。
-const currentSchemaVersion = 21
+// 直接取内嵌迁移的最高版本号：新增迁移时不再需要手工同步，避免漏改导致拒绝恢复。
+var currentSchemaVersion = store.MaxSchemaVersion()
 
 // pidFileName 是服务运行期的 pid 文件名（供 CLI 判断数据目录是否被占用）。
 const pidFileName = "leadstack.pid"

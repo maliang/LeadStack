@@ -159,3 +159,22 @@ func parseVersion(name string) (int, error) {
 	}
 	return v, nil
 }
+
+// MaxSchemaVersion 返回内嵌迁移的最高版本号。
+//
+// 备份/恢复与升级自检用它判断「归档是否来自更新版本」。版本号直接来自 migrations
+// 文件名，不再各路维护一份手抄常量——历史上新增迁移漏同步会让新库被误判为「来自
+// 更新版本」而拒绝恢复或回退升级。
+func MaxSchemaVersion() int {
+	migrations, err := loadMigrations()
+	if err != nil {
+		return 0
+	}
+	version := 0
+	for _, m := range migrations {
+		if m.version > version {
+			version = m.version
+		}
+	}
+	return version
+}

@@ -37,9 +37,11 @@ const (
 	defaultBackupInterval = 24 * time.Hour
 	// defaultBackupRetention 与 config 的默认值保持一致。
 	defaultBackupRetention = 7
-	// defaultMaxSchemaVersion 是未注入时的兜底最高迁移版本（当前 migrations 最高为 0021）。
-	defaultMaxSchemaVersion = 21
 )
+
+// defaultMaxSchemaVersion 是未注入时的兜底最高迁移版本：直接取内嵌迁移的最高版本号，
+// 新增迁移时不必再回头同步常量（漏同步会让升级自检把新库误判成「来自更新版本」）。
+var defaultMaxSchemaVersion = store.MaxSchemaVersion()
 
 // BackupInfo 是备份归档的元信息（与 internal/backup.Info 一一对应）。
 type BackupInfo struct {
