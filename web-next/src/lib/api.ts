@@ -676,6 +676,39 @@ export interface DatabaseBackupFile {
   mod_time: number
 }
 
+/** 一次备份执行里的单个产物文件（`available` 由后端按磁盘现状计算，不是落库快照）。 */
+export interface DatabaseBackupRunFile {
+  name: string
+  size_bytes: number
+  available: boolean
+}
+
+/** 一次备份执行历史（`GET /servers/{id}/database-backups/{configID}/runs`）。 */
+export interface DatabaseBackupRun {
+  id: string
+  config_id: string
+  server_id: string
+  /** manual | scheduled；后端将来可能扩展，未知值原样展示。 */
+  trigger: string
+  started_at: number
+  finished_at: number | null
+  /** 起止时间派生的耗时；执行中（result=running）为 null。 */
+  duration_ms: number | null
+  /** success | failed | running */
+  result: string
+  file_name: string | null
+  /** 该次执行产出的总大小（多个库时是合计）。 */
+  size_bytes: number
+  files: DatabaseBackupRunFile[]
+  error: string | null
+  created_at: number
+}
+
+export interface DatabaseBackupRunFilters {
+  limit?: number
+  cursor?: string | null
+}
+
 export interface SaveDatabaseBackupConfigPayload {
   id?: string
   databases: string[]
@@ -2090,6 +2123,45 @@ export function normalizeCheckResults(input: unknown): CheckResult[] {
     .filter((item): item is CheckResult => item !== null)
 }
 
+/**
+ * 归一化一条备份执行历史。
+ *
+ * `duration_ms` 缺失但起止时间齐全时本地补算：这一步只影响展示文案，
+ * 不改变「执行中/已完成」的判定（判定只看 `result` 与 `finished_at`）。
+ */
+function normalizeDatabaseBackupRun(input: unknown): DatabaseBackupRun {
+  const entry = toRecord(input) ?? {}
+  const startedAt = toNumber(entry.started_at) ?? 0
+  const finishedAt = toNumber(entry.finished_at)
+  const duration = toNumber(entry.duration_ms)
+  const files = Array.isArray(entry.files)
+    ? entry.files.map((item) => {
+        const file = toRecord(item) ?? {}
+        return {
+          name: toText(file.name) ?? '',
+          size_bytes: toNumber(file.size_bytes) ?? 0,
+          available: toBool(file.available),
+        }
+      })
+    : []
+  return {
+    id: toText(entry.id) ?? '',
+    config_id: toText(entry.config_id) ?? '',
+    server_id: toText(entry.server_id) ?? '',
+    trigger: toText(entry.trigger) ?? '',
+    started_at: startedAt,
+    finished_at: finishedAt,
+    duration_ms:
+      duration ?? (finishedAt !== null && startedAt > 0 && finishedAt >= startedAt ? finishedAt - startedAt : null),
+    result: toText(entry.result) ?? '',
+    file_name: toText(entry.file_name),
+    size_bytes: toNumber(entry.size_bytes) ?? 0,
+    files,
+    error: toText(entry.error),
+    created_at: toNumber(entry.created_at) ?? startedAt,
+  }
+}
+
 /* ---------------------- 告警 告警：归一化 ---------------------- */
 
 function toStringArray(value: unknown): string[] {
@@ -3485,6 +3557,26 @@ export const api = {
 
   runDatabaseBackupConfig(serverId: string, configId: string): Promise<{ files: string[] }> {
     return request<{ files: string[] }>(`/servers/${encodeURIComponent(serverId)}/database-backups/${encodeURIComponent(configId)}/run`, { method: 'POST' })
+  },
+
+  /**
+   * GET /servers/{id}/database-backups/{configID}/runs —— 备份执行历史（游标分页）。
+   *
+   * 必须显式带 `limit`：后端只在分页参数存在时返回 `{data,page}`，否则退化成数组。
+   */
+  databaseBackupRuns(
+    serverId: string,
+    configId: string,
+    filters: DatabaseBackupRunFilters = {},
+  ): Promise<Paged<DatabaseBackupRun>> {
+    const params = new URLSearchParams()
+    if (filters.limit) params.set('limit', String(filters.limit))
+    if (filters.cursor) params.set('cursor', filters.cursor)
+    const suffix = params.toString() ? `?${params.toString()}` : ''
+    return requestPaged(
+      `/servers/${encodeURIComponent(serverId)}/database-backups/${encodeURIComponent(configId)}/runs${suffix}`,
+      normalizeDatabaseBackupRun,
+    )
   },
 
   databaseBackupFiles(serverId: string, configId: string): Promise<DatabaseBackupFile[]> {
