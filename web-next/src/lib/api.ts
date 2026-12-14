@@ -863,6 +863,33 @@ export interface CheckSummary {
   checks: CheckItem[]
 }
 
+/**
+ * 检测项预设（`GET /checks/presets`，契约在 docs/ARCHITECTURE.md §15.2，IDE-32）。
+ *
+ * 预设只给默认值、全部可改；`target_from_server=true` 表示预设不含主机地址，
+ * 由前端用「服务器地址 + port」拼出 target。
+ */
+export interface CheckPresetItem {
+  kind: CheckKind | string
+  target: string
+  timeout_s: number
+  params: CheckParams
+  port?: number
+  target_from_server: boolean
+  requires_target: boolean
+  optional: boolean
+  alternatives?: string[]
+  note: string
+}
+
+export interface CheckPreset {
+  key: string
+  name: string
+  name_en: string
+  note: string
+  checks: CheckPresetItem[]
+}
+
 export interface CreateCheckPayload {
   name: string
   kind: CheckKind
@@ -2100,6 +2127,42 @@ export function normalizeCheckSummary(input: unknown): CheckSummary {
     unknown: toNumber(raw.unknown) ?? derived.unknown,
     checks,
   }
+}
+
+export function normalizeCheckPresetItem(input: unknown): CheckPresetItem {
+  const raw = toRecord(input) ?? {}
+  const alternatives = Array.isArray(raw.alternatives)
+    ? raw.alternatives.map((item) => toText(item) ?? '').filter((item) => item !== '')
+    : undefined
+  return {
+    kind: toText(raw.kind) ?? 'process',
+    target: toText(raw.target) ?? '',
+    timeout_s: toNumber(raw.timeout_s) ?? 5,
+    params: normalizeParams(raw.params ?? raw.params_json),
+    port: toNumber(raw.port) ?? undefined,
+    target_from_server: toBool(raw.target_from_server),
+    requires_target: toBool(raw.requires_target),
+    optional: toBool(raw.optional),
+    alternatives,
+    note: toText(raw.note) ?? '',
+  }
+}
+
+/** 预设清单归一：缺字段按安全默认值补，清单顺序沿用后端（即 UI 展示顺序）。 */
+export function normalizeCheckPresets(input: unknown): CheckPreset[] {
+  return extractList(input, ['presets', 'items']).map((item) => {
+    const raw = toRecord(item) ?? {}
+    const checks = Array.isArray(raw.checks)
+      ? raw.checks.map(normalizeCheckPresetItem)
+      : []
+    return {
+      key: toText(raw.key) ?? '',
+      name: toText(raw.name) ?? '',
+      name_en: toText(raw.name_en) ?? '',
+      note: toText(raw.note) ?? '',
+      checks,
+    }
+  })
 }
 
 export function normalizeRunCheckResponse(input: unknown): RunCheckResponse {
@@ -3806,6 +3869,11 @@ export const api = {
 
   check(id: string): Promise<CheckItem> {
     return request<unknown>(`/checks/${encodeURIComponent(id)}`).then(normalizeCheck)
+  },
+
+  /** GET /checks/presets —— 预设清单（只读，权限 check.read；不可用时前端降级为手填） */
+  checkPresets(): Promise<CheckPreset[]> {
+    return request<unknown>('/checks/presets').then(normalizeCheckPresets)
   },
 
   createCheck(payload: CreateCheckPayload): Promise<CheckItem> {

@@ -4,7 +4,8 @@
  *
  * 覆盖：列表渲染（名称/类型/目标/间隔/启用/最近状态）/ agent 代检标记 /
  * 启用开关 PATCH / 立即执行 POST run 后的状态刷新 / 关键字+类型+状态筛选与空态 /
- * 详情抽屉（targets + server_name）/ 首屏失败重试 / 无 check.read 不发请求且落 /forbidden /
+ * 详情抽屉（targets + server_name）/ 检测项预设（填入 + 不覆盖用户输入 + 清单不可用降级）/
+ * 首屏失败重试 / 无 check.read 不发请求且落 /forbidden /
  * 320px 无横向滚动。
  * 用法：pnpm --dir web-next run build && node web-next/scripts/smoke-checks.mjs [--headed]
  */
@@ -58,6 +59,7 @@ function user(permissions) {
 }
 
 const ADMIN = user(['check.read', 'check.write'])
+const ADMIN_WITH_SERVERS = user(['check.read', 'check.write', 'server.read'])
 const READER = user(['check.read'])
 const NO_CHECK_PERM = user(['server.read'])
 
@@ -175,6 +177,50 @@ const RESULTS = {
     },
   ],
 }
+
+/** 后端 GET /checks/presets 的契约形状（IDE-32）；只列前端会用到字段。 */
+const PRESETS = [
+  {
+    key: 'nginx',
+    name: 'Nginx',
+    name_en: 'Nginx',
+    note: '进程检测 + 可选 80/443 端口',
+    checks: [
+      { kind: 'process', target: 'nginx', timeout_s: 5, params: { min_count: 1 }, target_from_server: false, requires_target: false, optional: false, note: '' },
+      { kind: 'tcp', target: '', timeout_s: 5, params: {}, port: 80, target_from_server: true, requires_target: false, optional: true, note: '' },
+      { kind: 'tcp', target: '', timeout_s: 5, params: {}, port: 443, target_from_server: true, requires_target: false, optional: true, note: '' },
+    ],
+  },
+  {
+    key: 'mysql',
+    name: 'MySQL',
+    name_en: 'MySQL',
+    note: '进程检测 + 可选 3306 端口',
+    checks: [
+      { kind: 'process', target: 'mysqld', timeout_s: 5, params: { min_count: 1 }, alternatives: ['mysqld', 'mysql', 'mariadbd'], target_from_server: false, requires_target: false, optional: false, note: '' },
+      { kind: 'tcp', target: '', timeout_s: 5, params: {}, port: 3306, target_from_server: true, requires_target: false, optional: true, note: '' },
+    ],
+  },
+  {
+    key: 'redis',
+    name: 'Redis',
+    name_en: 'Redis',
+    note: '进程检测 + 可选 6379 端口',
+    checks: [
+      { kind: 'process', target: 'redis-server', timeout_s: 5, params: { min_count: 1 }, alternatives: ['redis-server', 'redis'], target_from_server: false, requires_target: false, optional: false, note: '' },
+      { kind: 'tcp', target: '', timeout_s: 5, params: {}, port: 6379, target_from_server: true, requires_target: false, optional: true, note: '' },
+    ],
+  },
+  {
+    key: 'custom-app',
+    name: '自定义应用',
+    name_en: 'Custom app',
+    note: '按进程名检测',
+    checks: [
+      { kind: 'process', target: '', timeout_s: 5, params: { min_count: 1 }, target_from_server: false, requires_target: true, optional: false, note: '' },
+    ],
+  },
+]
 
 function log(step, message) {
   console.log(`  [${step}] ${message}`)
@@ -323,6 +369,14 @@ async function installMockApi(context, state) {
         ],
       })
     }
+    if (path === '/api/v1/checks/presets' && method === 'GET') {
+      state.presetCalls += 1
+      if (state.presetFailures > 0) {
+        state.presetFailures -= 1
+        return json(500, { error: { code: 'internal', message: 'mock 预设故障', request_id: 'req-mock-2' } })
+      }
+      return json(200, { data: PRESETS })
+    }
     if (path === '/api/v1/checks' && method === 'GET') {
       state.listCalls += 1
       if (state.listFailures > 0) {
@@ -434,6 +488,8 @@ function newState(userRecord) {
     creates: [],
     deletes: [],
     targetSets: [],
+    presetCalls: 0,
+    presetFailures: 0,
   }
 }
 
@@ -687,7 +743,52 @@ async function run() {
     check('320px 行内执行按钮可见可点', narrow.buttonVisible)
     await page.setViewportSize({ width: 1280, height: 900 })
 
-    // 15) 新建 / 编辑 / 删除检测项（check.write）
+    // 15) 预设（IDE-54）：只填默认值；用户改过的目标 / 名称不被覆盖
+    await page.click('#checks-create')
+    await page.waitForSelector('#check-form', { timeout: 5000 })
+    await page.waitForSelector('[data-testid="check-form-preset-nginx"]', { timeout: 5000 })
+    check('新建弹窗请求了预设清单', state.presetCalls > 0, `presetCalls=${state.presetCalls}`)
+    await page.click('[data-testid="check-form-preset-nginx"]')
+    await page.waitForTimeout(100)
+    const nginxKind = await page.inputValue('#check-form-kind')
+    const nginxTarget = await page.inputValue('#check-form-target')
+    const nginxName = await page.inputValue('#check-form-name')
+    check(
+      '选 nginx 预设填入 kind=process 与 target=nginx',
+      nginxKind === 'process' && nginxTarget === 'nginx',
+      `${nginxKind} / ${nginxTarget}`,
+    )
+    check('预设同时填入默认名称与 min_count', nginxName !== '' && (await page.inputValue('#check-form-min-count')) === '1', nginxName)
+
+    await page.fill('#check-form-target', 'my-nginx')
+    await page.fill('#check-form-name', 'my-preset-check')
+    await page.click('[data-testid="check-form-preset-redis"]')
+    await page.waitForTimeout(100)
+    check(
+      '已改过的 target / name 再换预设不被覆盖',
+      (await page.inputValue('#check-form-target')) === 'my-nginx' &&
+        (await page.inputValue('#check-form-name')) === 'my-preset-check' &&
+        (await page.locator('[data-testid="check-form-preset-kept"]').count()) === 1,
+      `${await page.inputValue('#check-form-target')} / ${await page.inputValue('#check-form-name')}`,
+    )
+    await page.click('#check-form-cancel')
+    await page.waitForSelector('#check-form', { state: 'detached', timeout: 5000 })
+
+    // 预设清单不可用：只提示，不阻断手填与保存
+    state.presetFailures = 1
+    await page.click('#checks-create')
+    await page.waitForSelector('[data-testid="check-form-presets-error"]', { timeout: 5000 })
+    await page.fill('#check-form-name', 'manual-check')
+    await page.fill('#check-form-target', 'https://example.com/manual')
+    check(
+      '预设清单不可用时表单仍可手动填写',
+      (await page.inputValue('#check-form-name')) === 'manual-check' &&
+        (await page.inputValue('#check-form-target')) === 'https://example.com/manual',
+    )
+    await page.click('#check-form-cancel')
+    await page.waitForSelector('#check-form', { state: 'detached', timeout: 5000 })
+
+    // 16) 新建 / 编辑 / 删除检测项（check.write）
     await page.click('#checks-create')
     await page.waitForSelector('#check-form', { timeout: 5000 })
     await page.fill('#check-form-name', 'new-http')
@@ -732,7 +833,36 @@ async function run() {
       JSON.stringify(state.deletes),
     )
 
-    // 16) 无 check.read：路由守卫拦到 /forbidden，且一次 /checks 请求都不发
+    // 17) 端口探测：目标地址取自所选服务器，预设不写死主机地址
+    stop: {
+      legacyContext = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+      const probeState = newState(ADMIN_WITH_SERVERS)
+      await installMockApi(legacyContext, probeState)
+      const probePage = await legacyContext.newPage()
+      await signIn(probePage, base)
+      await probePage.waitForSelector('.ls-checkspage__title', { timeout: 15000 })
+      await probePage.click('#checks-create')
+      await probePage.waitForSelector('[data-testid="check-form-preset-nginx"]', { timeout: 5000 })
+      await probePage.click('[data-testid="check-form-preset-nginx"]')
+      await probePage
+        .locator('.ls-check-form__server', { hasText: 'alpha-node' })
+        .locator('input[type="checkbox"]')
+        .check()
+      await probePage.waitForSelector('[data-testid="check-form-port-probe-80"]', { timeout: 5000 })
+      await probePage.click('[data-testid="check-form-port-probe-80"]')
+      await probePage.waitForTimeout(100)
+      check(
+        '端口探测用所选服务器地址 + 预设端口拼 target',
+        (await probePage.inputValue('#check-form-kind')) === 'tcp' &&
+          (await probePage.inputValue('#check-form-target')) === '10.0.0.11:80',
+        `${await probePage.inputValue('#check-form-kind')} / ${await probePage.inputValue('#check-form-target')}`,
+      )
+      await legacyContext.close().catch(() => {})
+      legacyContext = null
+      break stop
+    }
+
+    // 18) 无 check.read：路由守卫拦到 /forbidden，且一次 /checks 请求都不发
     stop: {
       legacyContext = await browser.newContext({ viewport: { width: 1280, height: 900 } })
       const denied = newState(NO_CHECK_PERM)
