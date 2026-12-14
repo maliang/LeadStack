@@ -12,6 +12,7 @@
     "smoke:login": "node scripts/smoke-login.mjs",
     "smoke:logout": "node scripts/smoke-logout.mjs",
     "smoke:db-backup-runs": "node scripts/smoke-database-backup-runs.mjs",
+    "smoke:db-backup-history": "node scripts/smoke-database-backup-history.mjs",
     "check:nav": "node scripts/check-nav-route-permissions.mjs",
     "check:i18n": "node scripts/check-i18n-keys.mjs",
     "check:routes": "node scripts/check-route-count.mjs 23"

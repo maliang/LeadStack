@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
+import DatabaseBackupHistory from '@/components/server-detail/DatabaseBackupHistory.vue'
 import { useI18n } from '@/i18n'
 import { api, type DatabaseBackupConfig, type DatabaseBackupFile, type Server } from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
@@ -13,6 +14,8 @@ import { pushToast } from '@/lib/toast'
  */
 const props = defineProps<{
   server: Server
+  /** 读权限（server.read）：缺失时整块零请求，只给权限说明。 */
+  canRead: boolean
   canWrite: boolean
 }>()
 
@@ -23,6 +26,8 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const busy = ref(false)
+/** 执行成功/配置变更后让「执行历史」重读：新记录不必等手动刷新才出现。 */
+const historyReloadKey = ref(0)
 
 const editingId = ref<string | null>(null)
 const form = ref({
@@ -41,6 +46,7 @@ const formTitle = computed(() =>
 )
 
 async function load(): Promise<void> {
+  if (!props.canRead) return
   loading.value = true
   error.value = null
   try {
@@ -108,6 +114,7 @@ async function save(): Promise<void> {
     pushToast({ tone: 'success', title: notice.value })
     resetForm()
     await load()
+    historyReloadKey.value += 1
   } catch (caught) {
     error.value = errorMessage(caught, t('server.database.failed'))
   } finally {
@@ -138,6 +145,8 @@ async function runNow(cfg: DatabaseBackupConfig): Promise<void> {
     const result = await api.runDatabaseBackupConfig(props.server.id, cfg.id)
     notice.value = t('server.database.done', { name: result.files.join(', '), size: '' })
     await load()
+    // 新的一次执行已落库（running）：让该配置的历史区重新读第一页。
+    historyReloadKey.value += 1
   } catch (caught) {
     error.value = errorMessage(caught, t('server.database.failed'))
   } finally {
@@ -161,7 +170,9 @@ async function download(cfg: DatabaseBackupConfig, file: DatabaseBackupFile): Pr
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  if (props.canRead) void load()
+})
 </script>
 
 <template>
@@ -181,7 +192,15 @@ onMounted(load)
     <p v-if="notice" class="ls-ok-hint" role="status">{{ notice }}</p>
     <p v-if="loading" class="ls-field__hint">{{ t('common.loading') }}</p>
 
-    <div v-if="canWrite" class="ls-adminpage__form">
+    <!-- 无 server.read：配置与历史都不发请求，只给说明。 -->
+    <div v-if="!canRead" class="ls-banner ls-banner--warning" role="status" data-testid="db-backup-no-read">
+      <div class="ls-banner__body">
+        <p class="ls-banner__title">{{ t('server.database.history.needReadTitle') }}</p>
+        <p class="ls-banner__text">{{ t('server.database.history.needReadText') }}</p>
+      </div>
+    </div>
+
+    <div v-if="canRead && canWrite" class="ls-adminpage__form">
       <h3 class="ls-card__title">{{ formTitle }}</h3>
       <div class="ls-form__row">
         <label class="ls-field" for="db-backup-databases">
@@ -235,7 +254,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div v-if="configs.length > 0" class="ls-db-backups">
+    <div v-if="canRead && configs.length > 0" class="ls-db-backups">
       <article v-for="cfg in configs" :key="cfg.id" class="ls-db-backup" :data-config-id="cfg.id">
         <header class="ls-db-backup__head">
           <strong>{{ cfg.databases.join(', ') }}</strong>
@@ -261,6 +280,7 @@ onMounted(load)
             </button>
           </li>
         </ul>
+        <DatabaseBackupHistory :server-id="server.id" :config-id="cfg.id" :databases="cfg.databases" :can-read="canRead" :reload-key="historyReloadKey" />
       </article>
     </div>
   </section>
