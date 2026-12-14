@@ -14,6 +14,7 @@ import {
   type Server,
 } from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
+import { serverAddress } from '@/lib/format'
 import { checkKindLabel } from '@/lib/checks'
 import {
   applyPortProbe,
@@ -34,8 +35,17 @@ import {
  *
  * 目标服务器来自 GET /servers；没有 server.read 权限时只提示「无法选择目标」，
  * 检测项仍可保存（后端允许 server_ids 为空，稍后由有权限的角色补目标）。
+ *
+ * 锁定模式（服务器详情「安全」tab 入口）：传入 lockedServer 后目标区只读展示
+ * 「仅绑定到：{name}（{host}）」，不发 GET /servers，提交恒为 server_ids=[该服务器]。
  */
-const props = withDefaults(defineProps<{ check?: CheckItem | null }>(), { check: null })
+const props = withDefaults(
+  defineProps<{
+    check?: CheckItem | null
+    lockedServer?: { id: string; name: string; host: string; port: number | null; mode: string } | null
+  }>(),
+  { check: null, lockedServer: null },
+)
 
 const emit = defineEmits<{
   (event: 'close'): void
@@ -46,7 +56,23 @@ const { t } = useI18n()
 const { can } = useCan()
 
 const editing = computed(() => props.check !== null)
-const canPickTargets = computed(() => can('server.read'))
+/** 锁定模式：目标只能是调用方给的这台服务器。 */
+const locked = computed(() => props.lockedServer)
+const canPickTargets = computed(() => !locked.value && can('server.read'))
+/** 提交用目标列表：锁定模式下恒等于该服务器，不受表单状态影响。 */
+const targetServerIds = computed(() => (locked.value ? [locked.value.id] : form.serverIds))
+const lockedTargetLabel = computed(() =>
+  locked.value
+    ? t('server.checks.form.lockedTitle', {
+        name: locked.value.name,
+        host: serverAddress({ host: locked.value.host, port: locked.value.port }),
+      })
+    : '',
+)
+/** SSH 接入 + 进程检测：进程检测在目标机执行，SSH 模式下可能无法执行（设计 V7）。 */
+const showSshWarning = computed(
+  () => locked.value?.mode === 'ssh' && form.kind === 'process',
+)
 const supportsProbe = computed(() => ['tcp', 'http', 'ping'].includes(form.kind))
 
 const KINDS: CheckKind[] = ['tcp', 'http', 'ping', 'process', 'script']
@@ -89,6 +115,7 @@ const activePreset = computed(
 )
 /** 「改用端口探测」需要单台服务器地址：预设本身不写死主机地址。 */
 const probeHost = computed(() => {
+  if (locked.value) return locked.value.host
   if (form.serverIds.length !== 1) return ''
   return servers.value.find((server) => server.id === form.serverIds[0])?.host ?? ''
 })
@@ -124,6 +151,7 @@ function hydrate(check: CheckItem): void {
 }
 
 async function loadServers(): Promise<void> {
+  // 锁定模式目标已定：不发 GET /servers（设计 C7 明确要求零多余请求）
   if (!canPickTargets.value || serversState.value === 'loading' || serversState.value === 'ready') return
   serversState.value = 'loading'
   serversError.value = null
@@ -288,8 +316,8 @@ async function submit(): Promise<void> {
         enabled: form.enabled,
       })
       const currentIds = [...props.check.server_ids].sort().join(',')
-      const nextIds = [...form.serverIds].sort().join(',')
-      if (currentIds !== nextIds) await api.setCheckTargets(props.check.id, form.serverIds)
+      const nextIds = [...targetServerIds.value].sort().join(',')
+      if (currentIds !== nextIds) await api.setCheckTargets(props.check.id, targetServerIds.value)
       emit('saved', saved)
       return
     }
@@ -300,7 +328,7 @@ async function submit(): Promise<void> {
       interval_s: Number(form.intervalS),
       timeout_s: Number(form.timeoutS),
       params,
-      server_ids: form.serverIds,
+      server_ids: targetServerIds.value,
     })
     emit('saved', created)
   } catch (caught) {
@@ -312,6 +340,7 @@ async function submit(): Promise<void> {
 
 onMounted(() => {
   if (props.check) hydrate(props.check)
+  else if (props.lockedServer) form.serverIds = [props.lockedServer.id]
   void loadServers()
   void loadPresets()
 })
@@ -325,6 +354,9 @@ onMounted(() => {
     @close="emit('close')"
   >
     <form id="check-form" class="ls-check-form" novalidate data-testid="check-form" @submit.prevent="submit">
+      <p v-if="showSshWarning" class="ls-banner ls-banner--warning" role="status" data-testid="check-form-ssh-warning">
+        <span>{{ t('checks.preset.sshWarning') }}</span>
+      </p>
       <!-- 预设（仅新建）：只填默认值，用户输入优先；清单来自 GET /checks/presets -->
       <section v-if="!editing" class="ls-check-form__presets" aria-labelledby="check-form-preset-label">
         <div class="ls-check-form__presets-head">
@@ -546,7 +578,14 @@ onMounted(() => {
         <span>{{ t('checks.form.enabled') }}</span>
       </label>
 
-      <fieldset class="ls-adminpage__fieldset">
+      <!-- 锁定模式：只读展示「仅绑定到：{name}（{host}）」，不发 GET /servers -->
+      <fieldset v-if="locked" class="ls-adminpage__fieldset" data-testid="check-form-locked-target">
+        <legend class="ls-field__label">{{ t('checks.form.targets') }}</legend>
+        <p class="ls-check-form__locked">{{ lockedTargetLabel }}</p>
+        <p class="ls-field__hint">{{ t('server.checks.form.lockedHint') }}</p>
+      </fieldset>
+
+      <fieldset v-else class="ls-adminpage__fieldset">
         <legend class="ls-field__label">{{ t('checks.form.targets') }}</legend>
         <p v-if="!canPickTargets" class="ls-field__hint">{{ t('checks.form.targetsNoPermission') }}</p>
         <p v-else-if="serversState === 'loading'" class="ls-field__hint">{{ t('common.loading') }}</p>

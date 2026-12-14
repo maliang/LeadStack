@@ -89,6 +89,8 @@ const checks: Record<string, string> = {
     'The target uses the selected server address; port probes run from the control plane by default.',
   'checks.preset.clear': 'No preset',
   'checks.preset.kept': 'Your target / name was kept',
+  'checks.preset.sshWarning':
+    'Process checks run on the target machine; this server is connected over SSH, so the check may fail — confirm the connection mode.',
   'checks.emptyTitle': 'No checks yet',
   'checks.emptyHint': 'Use “New check” in the header to create the first one: pick a type, enter a target and choose servers.',
   'checks.noMatches': 'No checks match the filters',

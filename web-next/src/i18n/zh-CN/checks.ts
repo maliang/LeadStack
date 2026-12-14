@@ -87,6 +87,7 @@ const checks: Record<string, string> = {
   'checks.preset.portProbeHint': '目标取所选服务器的地址；端口探测默认由控制端直连。',
   'checks.preset.clear': '不使用预设',
   'checks.preset.kept': '已保留你填写的检测目标 / 名称',
+  'checks.preset.sshWarning': '进程检测在目标机执行；当前服务器为 SSH 接入，可能无法执行，请确认接入方式。',
   'checks.emptyTitle': '还没有检测项',
   'checks.emptyHint': '点右上角「新建检测项」创建第一项：选类型、填目标、指定服务器即可开始检测。',
   'checks.noMatches': '没有符合条件的检测项',

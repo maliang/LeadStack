@@ -51,7 +51,7 @@ const MIME = {
 const TOKEN = 'smoke-servers-token'
 const PASSWORD = 'smoke-servers-password'
 
-const ALL_PERMISSIONS = ['server.read', 'server.write', 'server.update', 'server.edit', 'terminal.use']
+const ALL_PERMISSIONS = ['server.read', 'server.write', 'server.update', 'server.edit', 'terminal.use', 'check.read', 'check.write']
 
 
 function user(permissions = ALL_PERMISSIONS) {
@@ -208,6 +208,65 @@ const CHECKS = [
     availability_24h: 88,
     last_result: { ok: false, latency_ms: null, status_code: null, message: 'timeout', ts: Date.now() - 30_000 },
   },
+  {
+    // 共享检测项（同时绑定 srv-alpha 与 srv-beta）：本页不许删，只给去「安全」页的提示
+    id: 'chk-3',
+    name: 'shared http',
+    kind: 'http',
+    target: 'https://10.0.0.11/healthz',
+    interval_s: 60,
+    timeout_s: 5,
+    params: {},
+    enabled: true,
+    created_at: Date.now() - 86_400_000,
+    server_ids: ['srv-alpha', 'srv-beta'],
+    server_count: 2,
+    state: 'up',
+    availability_24h: 100,
+    last_result: null,
+  },
+]
+
+/** GET /checks/presets（IDE-32 契约）：清单顺序即 UI 顺序，这里只给冒烟需要的两个。 */
+const CHECK_PRESETS = [
+  {
+    key: 'nginx',
+    name: 'nginx',
+    name_en: 'nginx',
+    note: '',
+    checks: [
+      {
+        kind: 'process',
+        target: 'nginx',
+        timeout_s: 5,
+        params: { min_count: 1 },
+        port: 80,
+        target_from_server: false,
+        requires_target: false,
+        optional: false,
+        alternatives: ['80', '443'],
+        note: '',
+      },
+    ],
+  },
+  {
+    key: 'custom',
+    name: 'custom',
+    name_en: 'Custom app',
+    note: '',
+    checks: [
+      {
+        kind: 'process',
+        target: '',
+        timeout_s: 5,
+        params: { min_count: 1 },
+        target_from_server: false,
+        requires_target: true,
+        optional: false,
+        note: '',
+      },
+    ],
+  },
 ]
 
 
@@ -347,11 +406,46 @@ async function installMockApi(context, state) {
       return route.fulfill({ status: 204, body: '' })
     }
     if (path === '/api/v1/servers' && method === 'GET') {
+      state.serverListCalls = (state.serverListCalls || 0) + 1
       return json(200, { data: [state.server] })
+    }
+    if (path === '/api/v1/checks/presets' && method === 'GET') {
+      state.checkPresetCalls = (state.checkPresetCalls || 0) + 1
+      return json(200, { data: CHECK_PRESETS })
     }
     if (path === '/api/v1/checks' && method === 'GET') {
       state.checkCalls += 1
-      return json(200, { data: CHECKS })
+      return json(200, { data: state.checks })
+    }
+    if (path === '/api/v1/checks' && method === 'POST') {
+      const body = JSON.parse(request.postData() || '{}')
+      state.checkCreateBodies.push(body)
+      const created = {
+        id: `chk-new-${state.checkCreateBodies.length}`,
+        name: body.name,
+        kind: body.kind,
+        target: body.target,
+        interval_s: body.interval_s,
+        timeout_s: body.timeout_s,
+        params: body.params || {},
+        enabled: true,
+        created_at: Date.now(),
+        server_ids: Array.isArray(body.server_ids) ? body.server_ids : [],
+        server_count: Array.isArray(body.server_ids) ? body.server_ids.length : 0,
+        state: 'unknown',
+        availability_24h: null,
+        last_result: null,
+      }
+      state.checks.push(created)
+      return json(201, { data: created })
+    }
+    const checkDetail = /^\/api\/v1\/checks\/([^/]+)$/.exec(path)
+    if (checkDetail && method === 'DELETE') {
+      const id = decodeURIComponent(checkDetail[1])
+      state.checkDeleteCalls = (state.checkDeleteCalls || 0) + 1
+      state.checkDeletedIds.push(id)
+      state.checks = state.checks.filter((check) => check.id !== id)
+      return route.fulfill({ status: 204, body: '' })
     }
 
     const detail = /^\/api\/v1\/servers\/([^/]+)$/.exec(path)
@@ -656,6 +750,13 @@ async function run() {
     accountPatchBodies: [],
     accountCreateBodies: [],
     accountDeletes: [],
+    // 安全 tab 检测指标（IDE-56）：列表在 state 上，创建/删除后重拉能看到变化
+    checks: structuredClone(CHECKS),
+    serverListCalls: 0,
+    checkPresetCalls: 0,
+    checkCreateBodies: [],
+    checkDeleteCalls: 0,
+    checkDeletedIds: [],
   }
   const context = await browser.newContext({ viewport: { width: 320, height: 800 } })
   await installMockApi(context, state)
@@ -875,15 +976,110 @@ async function run() {
     check('清空后页面回到「未配置」', loginCardText.includes('还没有配置登录脚本'), loginCardText.slice(0, 40))
     check('清空后编辑器 value 为空串', (await editor.inputValue()) === '', JSON.stringify(await editor.inputValue()).slice(0, 60))
 
-    // 6) 检测：只读展示本服务器命中的检测项，无执行按钮
+    // 6) 安全 tab：展示本服务器命中的检测项 + 添加检测指标（权限三态在只读场景验证）
     await page.click('#server-tab-checks')
     await page.waitForSelector('.ls-checks', { timeout: 5000 })
     await shot(page, '06-checks')
     check('检测只拉一次 /checks', state.checkCalls === 1, `${state.checkCalls} 次`)
-    check('只显示本服务器的检测项', (await page.locator('.ls-checks__row').count()) === 1)
-    check('检测项名称正确', (await page.locator('.ls-checks__name').innerText()) === 'alpha tcp 22')
-    check('只读标识可见', (await page.locator('section[aria-label="检测"]').innerText()).includes('只读'))
+    check(
+      '只显示本服务器的检测项（含共享项）',
+      (await page.locator('.ls-checks__row').count()) === 2,
+      `${await page.locator('.ls-checks__row').count()} 行`,
+    )
+    check('检测项名称正确', (await page.locator('.ls-checks__name').first().innerText()) === 'alpha tcp 22')
     check('没有执行检测按钮', (await page.locator('.ls-checks button', { hasText: '执行' }).count()) === 0)
+    check('有 check.write 时渲染「添加检测指标」', (await page.locator('#server-checks-add').count()) === 1)
+    check(
+      '有 check.write 时不渲染只读 chip',
+      (await page.locator('[data-testid="checks-read-only"]').count()) === 0,
+    )
+    check(
+      '每行给「去安全页编辑」入口且没有编辑按钮',
+      (await page.locator('[data-testid="checks-edit-link"]').count()) === 2 &&
+        (await page.locator('.ls-checks button', { hasText: '编辑' }).count()) === 0,
+      `${await page.locator('[data-testid="checks-edit-link"]').count()} 个入口`,
+    )
+    check(
+      '共享检测项不给删除按钮，改为去「安全」页删除的提示',
+      (await page.locator('[data-testid="checks-delete-chk-3"]').count()) === 0 &&
+        (await page.locator('[data-check-id="chk-3"]').innerText()).includes('请到「安全」页删除'),
+      (await page.locator('[data-check-id="chk-3"]').innerText()).replace(/\s+/g, ' ').slice(0, 80),
+    )
+
+    // 6b) 添加检测指标：锁定当前服务器（不发 GET /servers）+ 预设 + 手改目标优先 + 保存即重拉
+    const serversBefore = state.serverListCalls
+    await page.click('#server-checks-add')
+    await page.waitForSelector('[data-testid="check-form"]', { timeout: 5000 })
+    check(
+      '锁定目标区只读展示当前服务器',
+      (await page.locator('[data-testid="check-form-locked-target"]').innerText()).includes('alpha-node'),
+      (await page.locator('[data-testid="check-form-locked-target"]').innerText()).replace(/\s+/g, ' '),
+    )
+    check(
+      '锁定模式不发 GET /servers',
+      state.serverListCalls === serversBefore,
+      `${serversBefore} → ${state.serverListCalls}`,
+    )
+    await page.waitForSelector('[data-testid="check-form-preset-nginx"]', { timeout: 5000 })
+    check('预设清单来自 GET /checks/presets', state.checkPresetCalls === 1, `${state.checkPresetCalls} 次`)
+    await page.click('[data-testid="check-form-preset-nginx"]')
+    await page.waitForTimeout(150)
+    check(
+      '选 nginx 预设后类型为 process、目标为 nginx',
+      (await page.locator('#check-form-kind').inputValue()) === 'process' &&
+        (await page.inputValue('#check-form-target')) === 'nginx',
+      `${await page.locator('#check-form-kind').inputValue()} / ${await page.inputValue('#check-form-target')}`,
+    )
+    check('预设填默认名称', (await page.inputValue('#check-form-name')) === 'nginx 进程')
+    check(
+      'agent 接入 + 进程预设不显示 SSH 警告',
+      (await page.locator('[data-testid="check-form-ssh-warning"]').count()) === 0,
+    )
+    await page.fill('#check-form-target', 'nginx-worker')
+    const checksBefore = state.checkCalls
+    await page.click('#check-form-submit')
+    await page.waitForSelector('[data-testid="check-form"]', { state: 'detached', timeout: 8000 })
+    const createBody = state.checkCreateBodies[state.checkCreateBodies.length - 1] || {}
+    check(
+      '新建体 server_ids 恰为当前服务器',
+      JSON.stringify(createBody.server_ids) === '["srv-alpha"]',
+      JSON.stringify(createBody.server_ids),
+    )
+    check(
+      '预设后手改的 target 按用户输入提交',
+      createBody.target === 'nginx-worker' && createBody.kind === 'process',
+      `${createBody.kind} / ${createBody.target}`,
+    )
+    check('保存成功后立即重拉 /checks', state.checkCalls === checksBefore + 1, `${checksBefore} → ${state.checkCalls}`)
+    await page.waitForSelector('[data-check-id="chk-new-1"]', { timeout: 5000 })
+    check('新条目立即出现在列表里', (await page.locator('[data-check-id="chk-new-1"]').count()) === 1)
+    const createdName = String(createBody.name || '')
+    const noticeAfterAdd = await page.locator('[data-testid="checks-notice"]').innerText()
+    check(
+      '保存成功就地给出「已添加检测指标」提示',
+      createdName !== '' && noticeAfterAdd.includes(`已添加检测指标「${createdName}」`),
+      noticeAfterAdd.replace(/\s+/g, ' ').slice(0, 100),
+    )
+    check(
+      '新条目带 2s 高亮标记',
+      ((await page.locator('[data-check-id="chk-new-1"]').getAttribute('class')) || '').includes('ls-checks__row--new'),
+      (await page.locator('[data-check-id="chk-new-1"]').getAttribute('class')) || '无 class',
+    )
+
+    // 6c) 删除刚添加的检测项（只绑定本机 → 允许删）
+    const checksBeforeDelete = state.checkCalls
+    await page.click('[data-testid="checks-delete-chk-new-1"]')
+    await page.waitForSelector('#checks-delete-confirm', { timeout: 5000 })
+    await page.click('#checks-delete-confirm')
+    await page.waitForSelector('[data-check-id="chk-new-1"]', { state: 'detached', timeout: 8000 })
+    check('删除打到 DELETE /checks/{id}', state.checkDeletedIds.includes('chk-new-1'), state.checkDeletedIds.join(','))
+    check('删除成功后重拉 /checks', state.checkCalls === checksBeforeDelete + 1, `${checksBeforeDelete} → ${state.checkCalls}`)
+    const noticeAfterDelete = await page.locator('[data-testid="checks-notice"]').innerText()
+    check(
+      '删除成功就地给出提示',
+      noticeAfterDelete.includes(`已删除检测指标「${createdName}」`),
+      noticeAfterDelete.replace(/\s+/g, ' ').slice(0, 100),
+    )
     await page.click('#security-audit-run')
     await page.waitForSelector('.ls-security-score', { timeout: 5000 })
     check('安全体检分数与风险项渲染', (await page.locator('.ls-security-score__value').innerText()).trim() === '70' && (await page.locator('.ls-security-item--high').count()) === 1)
@@ -1223,15 +1419,22 @@ async function run() {
       notFoundText.replace(/\s+/g, ' ').slice(0, 80),
     )
 
-    // 13) 只读（仅 server.read）：指标仍可见，写操作按钮全隐且零请求
+    // 13) 只读（server.read + check.read，无写权限）：指标仍可见，写操作按钮全隐且零请求；
+    //     安全 tab 只读态：列表照常展示、入口不渲染并给所需权限说明。
     const readonlyState = {
       server: structuredClone(SERVER),
-      permissions: ['server.read'],
+      permissions: ['server.read', 'check.read'],
       detailCalls: 0,
       accessCalls: 0,
       panelCalls: 0,
       loginCalls: 0,
       checkCalls: 0,
+      checks: structuredClone(CHECKS),
+      checkPresetCalls: 0,
+      checkCreateBodies: [],
+      checkDeleteCalls: 0,
+      checkDeletedIds: [],
+      serverListCalls: 0,
       ticketCalls: 0,
       filesCalls: 0,
       logsCalls: 0,
@@ -1266,6 +1469,25 @@ async function run() {
         (await readonlyPage.locator('.ls-metrics__chart path.ls-metrics__line').count()) === 2,
       )
       check('只读用户自动拉指标', readonlyState.metricsCalls.length === 1, `${readonlyState.metricsCalls.length} 次`)
+      await readonlyPage.waitForSelector('.ls-checks', { timeout: 5000 })
+      check(
+        '无 check.write：入口不渲染且给出所需权限说明',
+        (await readonlyPage.locator('#server-checks-add').count()) === 0 &&
+          (await readonlyPage.locator('[data-testid="checks-need-write"]').innerText()).includes('check.write'),
+        (await readonlyPage.locator('[data-testid="checks-need-write"]').innerText()).replace(/\s+/g, ' '),
+      )
+      check(
+        '无 check.write：列表照常只读展示（含只读 chip）',
+        (await readonlyPage.locator('[data-testid="checks-read-only"]').count()) === 1 &&
+          (await readonlyPage.locator('.ls-checks__row').count()) === 2,
+        `${await readonlyPage.locator('.ls-checks__row').count()} 行`,
+      )
+      check(
+        '无 check.write：行内无删除/编辑入口',
+        (await readonlyPage.locator('[data-testid^="checks-delete-"]').count()) === 0 &&
+          (await readonlyPage.locator('[data-testid="checks-edit-link"]').count()) === 0,
+      )
+      check('无 check.write：零检测项写请求', readonlyState.checkCreateBodies.length === 0 && readonlyState.checkDeleteCalls === 0, `${readonlyState.checkCreateBodies.length}/${readonlyState.checkDeleteCalls}`)
       await readonlyPage.click('#server-tab-overview')
       await readonlyPage.waitForSelector('section[aria-label="测试连接"]', { timeout: 5000 })
       check(
@@ -1306,6 +1528,65 @@ async function run() {
       check('只读页面无未捕获异常', readonlyErrors.length === 0, readonlyErrors.join(' | ').slice(0, 120))
     } finally {
       await readonlyContext.close().catch(() => {})
+    }
+
+    // 14) 无 check.read：安全 tab 只给说明，且一次 /checks 都不发（不是拉到 403 再报错）
+    const noCheckReadState = {
+      server: structuredClone(SERVER),
+      permissions: ['server.read', 'check.write'],
+      detailCalls: 0,
+      accessCalls: 0,
+      panelCalls: 0,
+      loginCalls: 0,
+      checkCalls: 0,
+      checks: structuredClone(CHECKS),
+      checkPresetCalls: 0,
+      checkCreateBodies: [],
+      checkDeleteCalls: 0,
+      checkDeletedIds: [],
+      serverListCalls: 0,
+      ticketCalls: 0,
+      filesCalls: 0,
+      logsCalls: 0,
+      patchBodies: [],
+      metricsCalls: [],
+      metricsMode: 'ok',
+      connectionCalls: 0,
+      connectionMode: 'ok',
+      hostCalls: 0,
+      upgradeCalls: 0,
+      upgradeMode: 'ok',
+      upgradeBodies: [],
+    }
+    const noCheckReadContext = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+    await installMockApi(noCheckReadContext, noCheckReadState)
+    const noCheckReadPage = await noCheckReadContext.newPage()
+    const noCheckReadErrors = []
+    noCheckReadPage.on('pageerror', (error) => noCheckReadErrors.push(error.message))
+    try {
+      await noCheckReadPage.goto(`${base}/#/login`, { waitUntil: 'domcontentloaded' })
+      await noCheckReadPage.waitForSelector('#login-username', { timeout: 15000 })
+      await noCheckReadPage.fill('#login-username', 'admin')
+      await noCheckReadPage.fill('#login-password', PASSWORD)
+      await noCheckReadPage.click('#login-submit')
+      await noCheckReadPage.waitForSelector('.ls-shell', { timeout: 15000 })
+      await noCheckReadPage.goto(`${base}/#/servers/srv-alpha`, { waitUntil: 'domcontentloaded' })
+      await noCheckReadPage.waitForSelector('.ls-detail__title', { timeout: 15000 })
+      await noCheckReadPage.click('#server-tab-checks')
+      await noCheckReadPage.waitForSelector('[data-testid="checks-need-read"]', { timeout: 15000 })
+      check(
+        '无 check.read：给说明且列表不渲染',
+        (await noCheckReadPage.locator('[data-testid="checks-need-read"]').innerText()).includes('check.read') &&
+          (await noCheckReadPage.locator('.ls-checks').count()) === 0,
+        (await noCheckReadPage.locator('[data-testid="checks-need-read"]').innerText()).replace(/\s+/g, ' '),
+      )
+      check('无 check.read：零 /checks 请求', noCheckReadState.checkCalls === 0, `${noCheckReadState.checkCalls} 次`)
+      check('无 check.read：零 /checks/presets 请求', noCheckReadState.checkPresetCalls === 0, `${noCheckReadState.checkPresetCalls} 次`)
+      // 入口按设计 V7 只看 check.write：读权限缺失不影响「能否新建」，只影响列表展示
+      check('无 check.read 但仍有 check.write：入口照常渲染', (await noCheckReadPage.locator('#server-checks-add').count()) === 1)
+      check('无 check.read 页面无未捕获异常', noCheckReadErrors.length === 0, noCheckReadErrors.join(' | ').slice(0, 120))
+    } finally {
+      await noCheckReadContext.close().catch(() => {})
     }
 
     check('页面无未捕获异常', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 120))
