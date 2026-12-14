@@ -8408,6 +8408,41 @@ body.ls-scroll-locked {
   margin-top: 0;
 }
 
+.ls-check-form__presets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ls-space-2);
+  min-width: 0;
+  padding: var(--ls-space-3);
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm);
+  background: var(--ls-surface-muted);
+}
+
+.ls-check-form__presets-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ls-space-2);
+}
+
+.ls-check-form__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ls-space-2);
+}
+
+.ls-check-form__probes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ls-space-2);
+}
+
+.ls-check-form__probes .ls-field__hint {
+  flex-basis: 100%;
+}
+
 .ls-check-form__toggle {
   display: inline-flex;
   align-items: center;
