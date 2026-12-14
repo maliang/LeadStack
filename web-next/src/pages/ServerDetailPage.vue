@@ -689,7 +689,7 @@ onBeforeUnmount(stopOverviewPolling)
           :can-write="canWrite"
           manage
         />
-        <ServerDatabaseBackupTab v-else-if="tab === 'backups'" :server="server" :can-write="canWrite" />
+        <ServerDatabaseBackupTab v-else-if="tab === 'backups'" :server="server" :can-read="canRead" :can-write="canWrite" />
         <!-- 发布：组件自己持有数据（useReleases + ?server_id=），随 tab 挂载/卸载；
              缺 deploy.read 时组件只渲染说明，不初始化数据层。 -->
         <ServerReleasesTab
