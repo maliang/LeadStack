@@ -153,6 +153,9 @@ const checksLoaded = ref(false)
 const canWrite = computed(() => can('server.write'))
 const canRead = computed(() => can('server.read'))
 const canTerminal = computed(() => can('terminal.use'))
+/** 检测项读写权限（权限目录：check.read / check.write，单数）。 */
+const canCheckRead = computed(() => can('check.read'))
+const canCheckWrite = computed(() => can('check.write'))
 /** 发布记录只读权限；缺它时「发布」tab 仍可见，但内容区只给说明、零请求。 */
 const canDeployRead = computed(() => can('deploy.read'))
 const serverChecks = computed(() => checksForServer(checks.value, serverId.value))
@@ -439,9 +442,17 @@ async function submitAgentUpgrade(payload: AgentUpgradeDraft): Promise<void> {
   }
 }
 
-/* 检测：只读，进入 tab 时按需拉一次 --------------------------------- */
+/* 检测：进入 tab 时按需拉一次；无 check.read 时不发请求 ------------- */
 
 async function loadChecks(): Promise<void> {
+  // 无 check.read：不发多余请求（后端会 403，前端也不该先问一遍）
+  if (!canCheckRead.value) {
+    checks.value = []
+    checksLoaded.value = false
+    checksError.value = null
+    checksLoading.value = false
+    return
+  }
   checksLoading.value = true
   checksError.value = null
   try {
@@ -472,9 +483,20 @@ function syncTabQuery(next: ServerDetailTab): void {
 
 watch(tab, (next) => {
   if (next !== 'access') discardAccess()
-  if (next === 'checks' && !checksLoaded.value && !checksLoading.value) void loadChecks()
+  if (next === 'checks' && canCheckRead.value && !checksLoaded.value && !checksLoading.value) void loadChecks()
   syncTabQuery(next)
   void revealActiveTab()
+})
+
+// 权限迟到（会话刷新后拿到 check.read）：当前就在检测 tab 时补一次拉取；读权限失去时清空缓存。
+watch(canCheckRead, (allowed) => {
+  if (!allowed) {
+    checks.value = []
+    checksLoaded.value = false
+    checksError.value = null
+    return
+  }
+  if (tab.value === 'checks' && !checksLoaded.value && !checksLoading.value) void loadChecks()
 })
 
 // 详情读回来之后 tab 栏才挂载，深链要在这时再滚一次。
@@ -742,9 +764,16 @@ onBeforeUnmount(stopOverviewPolling)
             @metrics-retry="loadMetrics()"
           />
           <ServerChecksTab
+            :server-id="serverId"
+            :server-name="server.name"
+            :server-host="server.host"
+            :server-port="server.port"
+            :server-mode="server.mode"
             :checks="serverChecks"
             :loading="checksLoading"
             :error="checksError"
+            :can-read="canCheckRead"
+            :can-write="canCheckWrite"
             @reload="loadChecks"
           />
         </div>

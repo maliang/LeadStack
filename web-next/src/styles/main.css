@@ -2730,12 +2730,34 @@ body.ls-scroll-locked {
 
 .ls-checks__row {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(0, auto) minmax(0, auto);
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, auto) minmax(0, auto) auto;
   align-items: center;
   gap: var(--ls-space-1) var(--ls-space-3);
   min-width: 0;
   padding: var(--ls-space-2) 0;
   border-top: 1px solid var(--ls-border);
+}
+
+/* 刚添加的条目短暂高亮，帮助确认「保存后立即出现在列表里」（reduced-motion 下不动画）。 */
+.ls-checks__row--new {
+  animation: ls-checks-flash 2s ease-out;
+}
+
+@keyframes ls-checks-flash {
+  0%,
+  35% {
+    background: var(--ls-warning-soft);
+  }
+
+  100% {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-checks__row--new {
+    animation: none;
+  }
 }
 
 .ls-checks__row:first-child {
@@ -2819,6 +2841,42 @@ body.ls-scroll-locked {
   flex: none;
   color: var(--ls-text-subtle);
   font: 400 var(--ls-text-xs) / 1.4 var(--ls-font-mono);
+}
+
+.ls-checks__note {
+  margin: 0 0 var(--ls-space-2);
+  color: var(--ls-text-muted);
+  font: 400 var(--ls-text-xs) / 1.5 var(--ls-font-sans);
+}
+
+.ls-checks__notice {
+  margin: 0 0 var(--ls-space-2);
+  padding: var(--ls-space-2) var(--ls-space-3);
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm);
+  background: var(--ls-success-soft);
+  color: var(--ls-success);
+  font: 400 var(--ls-text-sm) / 1.5 var(--ls-font-sans);
+}
+
+.ls-checks__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--ls-space-1);
+}
+
+.ls-checks__action {
+  flex: none;
+  text-decoration: none;
+}
+
+.ls-checks__shared {
+  max-width: 12rem;
+  color: var(--ls-text-subtle);
+  font: 400 var(--ls-text-xs) / 1.4 var(--ls-font-sans);
+  text-align: right;
 }
 
 /* ---------- 标签页 ---------- */
@@ -2915,6 +2973,15 @@ body.ls-scroll-locked {
   .ls-checks__row {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--ls-space-1);
+  }
+
+  .ls-checks__actions {
+    justify-content: flex-start;
+  }
+
+  .ls-checks__shared {
+    max-width: none;
+    text-align: left;
   }
 
   .ls-checks__last {
@@ -8449,6 +8516,14 @@ body.ls-scroll-locked {
   gap: var(--ls-space-2);
   min-height: var(--ls-hit-size);
   cursor: pointer;
+}
+
+/* 锁定目标服务器（从服务器详情进入）：只读单行，替代多选列表 */
+.ls-check-form__locked {
+  margin: 0;
+  color: var(--ls-text);
+  font: 500 var(--ls-text-sm) / 1.5 var(--ls-font-sans);
+  overflow-wrap: anywhere;
 }
 
 
