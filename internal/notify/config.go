@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/maliang/leadstack/internal/textlist"
 )
 
 // 本文件提供渠道 Config（map[string]any，来自 JSON 反序列化）的取值辅助。
@@ -144,7 +146,7 @@ func cfgStringSlice(cfg map[string]any, key string) ([]string, error) {
 	}
 	switch t := v.(type) {
 	case string:
-		return splitList(t), nil
+		return textlist.SplitComma(t), nil
 	case []string:
 		return cleanList(t), nil
 	case []any:
@@ -187,20 +189,6 @@ func cfgStringMap(cfg map[string]any, key string) (map[string]string, error) {
 	default:
 		return nil, fmt.Errorf("notify: 配置项 %s 必须是键值对", key)
 	}
-}
-
-func splitList(s string) []string {
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func cleanList(in []string) []string {

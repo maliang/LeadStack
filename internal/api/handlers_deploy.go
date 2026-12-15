@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/maliang/leadstack/internal/auth"
+	"github.com/maliang/leadstack/internal/checksum"
 	"github.com/maliang/leadstack/internal/deploy"
 	"github.com/maliang/leadstack/internal/store"
 )
@@ -1100,27 +1101,6 @@ func (a *API) loadTemplate(w http.ResponseWriter, r *http.Request) (*store.Deplo
 	return tmpl, nil
 }
 
-// normalizeSHA256 校验并归一化 url 制品的 sha256（64 位 hex，允许大写并转小写）。
-//
-// 缺失时返回明确的产品提示：url 制品必须提供 sha256，否则部署无法校验、回滚没有保障。
-func normalizeSHA256(raw string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	if v == "" {
-		return "", errors.New("url 制品必须提供 sha256（可用 shasum -a 256 <文件> 计算）")
-	}
-	if len(v) != 64 {
-		return "", fmt.Errorf("sha256 必须是 64 位十六进制字符串，实际长度 %d", len(v))
-	}
-	for _, r := range v {
-		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
-		default:
-			return "", errors.New("sha256 只能包含十六进制字符 0-9a-f")
-		}
-	}
-	return v, nil
-}
-
 // isValidTemplateKind 校验模板类型。
 func isValidTemplateKind(kind string) bool {
 	switch kind {
@@ -1177,7 +1157,7 @@ func (a *API) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// url 制品必须带 sha256：目标机靠它校验下载内容（校验通过才切 current）。
-	sha, err := normalizeSHA256(req.SHA256)
+	sha, err := checksum.NormalizeSHA256(req.SHA256)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, err.Error())
 		return

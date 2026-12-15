@@ -21,12 +21,11 @@ import (
 
 // 告警模块的字段约束。
 const (
-	maxAlertNameRunes    = 128
-	alertListDefault     = 100
-	alertListMax         = 1000
-	maxSilenceSeconds    = 30 * 24 * 3600
-	alertEventsDefault   = 200
-	maskedSecretKeepRune = 4
+	maxAlertNameRunes  = 128
+	alertListDefault   = 100
+	alertListMax       = 1000
+	maxSilenceSeconds  = 30 * 24 * 3600
+	alertEventsDefault = 200
 	// maskedSuffix 是脱敏后的固定后缀。
 	maskedSuffix = "***"
 )
@@ -36,14 +35,6 @@ var secretConfigKeys = map[string]struct{}{
 	"secret": {}, "password": {}, "bot_token": {}, "token": {},
 	"api_key": {}, "apikey": {}, "access_token": {}, "webhook_secret": {},
 }
-
-// sensitiveHeaderNames 是常见敏感请求头（headers map 里的值同样脱敏）。
-var sensitiveHeaderNames = map[string]struct{}{
-	"authorization": {}, "x-api-key": {}, "x-auth-token": {}, "cookie": {}, "x-token": {},
-}
-
-// alertRulePayload 直接复用存储模型的 JSON 形态（字段与契约 §20 一致）。
-type alertRulePayload = store.AlertRule
 
 // alertChannelPayload 是渠道的对外表示：config 已脱敏。
 type alertChannelPayload struct {
@@ -1023,23 +1014,6 @@ func maskChannelConfig(kind string, config map[string]any) map[string]any {
 		}
 	}
 	return masked
-}
-
-// maskSecretValue 对单个密钥值脱敏：保留前 4 个字符，其余用 *** 代替。
-func maskSecretValue(value any) any {
-	s, ok := value.(string)
-	if !ok || s == "" {
-		if value == nil {
-			return nil
-		}
-		// 非字符串密钥（罕见）：统一替换为掩码，避免任何形式的泄露。
-		return maskedSuffix
-	}
-	runes := []rune(s)
-	if len(runes) <= maskedSecretKeepRune {
-		return maskedSuffix
-	}
-	return string(runes[:maskedSecretKeepRune]) + maskedSuffix
 }
 
 // alertNameIndex 返回告警展示需要的名称索引（规则名/服务器名/检测项名）。

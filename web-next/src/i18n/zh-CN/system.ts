@@ -363,7 +363,7 @@ const system: Record<string, string> = {
   'users.emptyTitle': '还没有其他用户',
   'users.enable': '启用',
   'users.enabledToast': '已启用 {name}',
-  'users.errorPassword': '密码至少 6 位',
+  'users.errorPassword': '密码至少 8 位',
   'users.errorUsername': '请填写用户名',
   'users.loadFailed': '加载用户列表失败',
   'users.newPassword': '新密码',

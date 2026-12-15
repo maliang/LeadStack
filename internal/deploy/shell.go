@@ -4,6 +4,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/maliang/leadstack/internal/shellq"
 )
 
 // 本文件集中生成**目标机上真正执行**的 shell 片段。所有路径都经过 Build 的白名单校验，
@@ -13,10 +15,9 @@ import (
 // 若内容里出现它，会不断加后缀直到不冲突（防止内容提前终止 heredoc 造成命令注入）。
 const heredocDelimiter = "LEADSTACK_HEREDOC_EOF"
 
-// shQuote 把值包成 POSIX 单引号字面量（内部单引号用 '\” 转义），杜绝命令注入。
-func shQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+// shQuote 把值包成 POSIX 单引号字面量，杜绝命令注入（实现在 internal/shellq，
+// 与 remote / api 共用同一份转义逻辑，避免三处抄写出偏差）。
+func shQuote(s string) string { return shellq.Quote(s) }
 
 // heredocWrite 生成「把 content 原样写入 path」的命令。
 //

@@ -62,3 +62,9 @@ backup.pass
 *.swp
 node_modules
 coverage.out
+
+# 本机工具工作副本 / 会话状态（不属于镜像内容）
+.agent-teams
+.auto-team
+.multica
+.dsh-code-index

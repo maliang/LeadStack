@@ -98,16 +98,6 @@ type backupSettingsPayload struct {
 	LastSuccessAt *int64 `json:"last_success_at,omitempty"`
 }
 
-// restorePendingMeta 是暂存恢复的元数据（下次启动时据此应用）。
-type restorePendingMeta struct {
-	ArchiveName   string `json:"archive_name"`
-	UploadedAt    int64  `json:"uploaded_at"`
-	SHA256        string `json:"sha256,omitempty"`
-	SizeBytes     int64  `json:"size_bytes"`
-	Origin        string `json:"origin"`
-	SchemaVersion int    `json:"schema_version,omitempty"`
-}
-
 // restoreResponse 是上传恢复的响应。
 type restoreResponse struct {
 	RestartRequired bool           `json:"restart_required"`

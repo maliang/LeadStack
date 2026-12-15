@@ -200,9 +200,10 @@ func (a *API) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(done)
 		buf := make([]byte, 8192)
-		if perr := pumpSessionToBrowser(session, conn, buf); perr != nil {
-			a.logger.Debug("终端读协程结束", "session_id", sessionID, "err", perr)
-		}
+		// pumpSessionToBrowser 是死循环，只有读会话或写浏览器出错才会返回（返回的 error 必不为 nil），
+		// 所以这里不再判空——旧写法 `if perr != nil` 是恒真条件，读起来像还有正常退出的路径。
+		perr := pumpSessionToBrowser(session, conn, buf)
+		a.logger.Debug("终端读协程结束", "session_id", sessionID, "err", perr)
 		// 会话先结束（shell 退出/对端关闭）或写浏览器失败：主动关闭会话并断开 WebSocket，
 		// 否则主循环会一直阻塞在 conn.ReadMessage 上，handler 协程同样泄漏。
 		_ = closeSession()
@@ -212,6 +213,7 @@ func (a *API) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// 浏览器 → 会话
+readLoop:
 	for {
 		msgType, data, rerr := conn.ReadMessage()
 		if rerr != nil {
@@ -230,7 +232,9 @@ func (a *API) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		switch control.Type {
 		case "input":
 			if _, werr := session.Write([]byte(control.Data)); werr != nil {
-				break
+				// 写会话失败必须退出整个读循环：只 break switch 会让循环继续读，
+				// 浏览器看起来还连着，后续输入却全部丢失。
+				break readLoop
 			}
 		case "resize":
 			if control.Cols > 0 && control.Rows > 0 {

@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/maliang/leadstack/internal/checker"
 	"github.com/maliang/leadstack/internal/store"
 )
 
@@ -25,6 +27,7 @@ const (
 	minCheckTimeoutS      = 1
 	maxCheckTimeoutS      = 600
 	defaultCheckTimeoutS  = 10
+	maxCheckInterval      = 24 * time.Hour
 	checkRunConcurrency   = 4
 	checkResultsDefault   = 100
 	checkResultsMax       = 1000
@@ -91,17 +94,6 @@ type checkResultPayload struct {
 	LatencyMS  int64  `json:"latency_ms"`
 	StatusCode *int   `json:"status_code,omitempty"`
 	Message    string `json:"message"`
-}
-
-// checkTargetStatePayload 是「检测项 × 服务器」的状态。
-type checkTargetStatePayload struct {
-	ServerID        string  `json:"server_id"`
-	Status          string  `json:"status"`
-	OK              bool    `json:"ok"`
-	ConsecutiveFail int     `json:"consecutive_fail"`
-	Since           int64   `json:"since"`
-	LastTS          int64   `json:"last_ts"`
-	LastMessage     *string `json:"last_message,omitempty"`
 }
 
 // createCheckRequest 是创建检测项请求体。
@@ -938,10 +930,13 @@ func decodeParams(paramsJSON string) map[string]any {
 }
 
 // normalizeIntervalS 校验检测间隔；required 为 true 且未提供时使用配置下限。
+//
+// 下限的兜底值取 checker.MinIntervalS（契约 14.1 的最小 10s），不再写死字面量，
+// 免得调度器与接口校验对同一个下限给出不同答案。
 func (a *API) normalizeIntervalS(value int, required bool) (int, error) {
 	floor := int(a.cfg.CheckIntervalMin.Seconds())
 	if floor <= 0 {
-		floor = 10
+		floor = checker.MinIntervalS
 	}
 	if value <= 0 {
 		if required {
@@ -952,8 +947,8 @@ func (a *API) normalizeIntervalS(value int, required bool) (int, error) {
 	if value < floor {
 		return 0, fmt.Errorf("interval_s 不能小于 %d 秒", floor)
 	}
-	if value > 24*3600 {
-		return 0, errors.New("interval_s 不能超过 86400 秒")
+	if maxS := int(maxCheckInterval.Seconds()); value > maxS {
+		return 0, fmt.Errorf("interval_s 不能超过 %d 秒", maxS)
 	}
 	return value, nil
 }

@@ -27,6 +27,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/maliang/leadstack/internal/shellq"
 )
 
 // 默认值（契约第 43 节：日志输出上限 256 KB）。
@@ -498,10 +500,8 @@ func validateLogPath(path string) error {
 	return nil
 }
 
-// shQuote 把值包成 POSIX 单引号字面量（内部单引号用 '\” 转义），杜绝命令注入。
-func shQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+// shQuote 把值包成 POSIX 单引号字面量，杜绝命令注入（与 deploy / api 共用 internal/shellq）。
+func shQuote(s string) string { return shellq.Quote(s) }
 
 func parseFloatOrZero(raw string) float64 {
 	f, err := strconv.ParseFloat(raw, 64)

@@ -551,11 +551,3 @@ func int64PtrOrNil(v int64) *int64 {
 	}
 	return &v
 }
-
-// floatPtrOrNil 0 值返回 nil。
-func floatPtrOrNil(v float64) *float64 {
-	if v == 0 {
-		return nil
-	}
-	return &v
-}

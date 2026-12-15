@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -16,7 +17,7 @@ import (
 // 用户管理字段约束。
 const (
 	maxUsernameRunes    = 64
-	minPasswordBytes    = 8
+	minPasswordRunes    = 8
 	maxDisplayNameRunes = 64
 	maxPhoneRunes       = 32
 	maxUserNotesRunes   = 500
@@ -69,9 +70,8 @@ func (a *API) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, err.Error())
 		return
 	}
-	if len(req.Password) < minPasswordBytes {
-		writeError(w, http.StatusBadRequest, codeInvalidArgument,
-			fmt.Sprintf("密码长度不能少于 %d 个字符", minPasswordBytes))
+	if err := validatePassword(req.Password, "密码"); err != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, err.Error())
 		return
 	}
 	displayName := strings.TrimSpace(req.DisplayName)
@@ -208,9 +208,8 @@ func (a *API) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 		upd.Disabled = req.Disabled
 	}
 	if req.Password != nil {
-		if len(*req.Password) < minPasswordBytes {
-			writeError(w, http.StatusBadRequest, codeInvalidArgument,
-				fmt.Sprintf("密码长度不能少于 %d 个字符", minPasswordBytes))
+		if err := validatePassword(*req.Password, "密码"); err != nil {
+			writeError(w, http.StatusBadRequest, codeInvalidArgument, err.Error())
 			return
 		}
 		hash, herr := auth.HashPassword(*req.Password)
@@ -306,9 +305,8 @@ func (a *API) handleChangeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, codeInvalidArgument, "old_password 与 new_password 不能为空")
 		return
 	}
-	if len(req.NewPassword) < minPasswordBytes {
-		writeError(w, http.StatusBadRequest, codeInvalidArgument,
-			fmt.Sprintf("新密码长度不能少于 %d 个字符", minPasswordBytes))
+	if err := validatePassword(req.NewPassword, "新密码"); err != nil {
+		writeError(w, http.StatusBadRequest, codeInvalidArgument, err.Error())
 		return
 	}
 	if req.OldPassword == req.NewPassword {
@@ -359,6 +357,17 @@ func (a *API) ensureNotLastAdmin(r *http.Request, targetID, message string) erro
 		return err
 	}
 	return ensureAdminRemains(admins, message)
+}
+
+// validatePassword 校验密码长度。
+//
+// 按**字符**（rune）而不是字节计：minPasswordRunes 与提示文案「N 个字符」保持一致，
+// 否则「密码至少 8 个字符」对多字节字符（中文等）实际只要求 3 个。
+func validatePassword(password, label string) error {
+	if n := utf8.RuneCountInString(password); n < minPasswordRunes {
+		return fmt.Errorf("%s长度不能少于 %d 个字符", label, minPasswordRunes)
+	}
+	return nil
 }
 
 // ensureAdminRemains 是纯逻辑判断（便于单测）。

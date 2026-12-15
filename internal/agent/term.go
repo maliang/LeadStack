@@ -45,8 +45,6 @@ var (
 	terminalIdleTimeout = 30 * time.Minute
 	// errTerminalUnsupported 表示当前平台不支持交互式终端（Windows）。
 	errTerminalUnsupported = errors.New("当前平台不支持交互式终端")
-	// errTerminalBusy 表示已有终端会话在运行。
-	errTerminalBusy = errors.New("已有终端会话在运行")
 )
 
 // terminalProcess 抽象一个平台上的 PTY 进程（Unix 下由 creack/pty 实现）。

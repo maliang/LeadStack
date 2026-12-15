@@ -113,7 +113,7 @@ func readArchive(ctx context.Context, archivePath, passphrase string, opt archiv
 		if !ok {
 			return nil, fmt.Errorf("%w: 归档包含 manifest 未声明的文件 %q", ErrCorrupt, name)
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("%w: 条目 %q 不是普通文件（拒绝符号链接/目录/设备）", ErrCorrupt, name)
 		}
 		if _, dup := seen[name]; dup {
@@ -229,7 +229,7 @@ func readManifestEntry(tr *tar.Reader) (*Manifest, []byte, error) {
 	if hdr.Name != ManifestFileName {
 		return nil, nil, fmt.Errorf("%w: 第一个 tar 条目必须是 %s，实际为 %q", ErrCorrupt, ManifestFileName, hdr.Name)
 	}
-	if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+	if hdr.Typeflag != tar.TypeReg {
 		return nil, nil, fmt.Errorf("%w: manifest.json 不是普通文件", ErrCorrupt)
 	}
 	if hdr.Size <= 0 || hdr.Size > maxManifestSize {

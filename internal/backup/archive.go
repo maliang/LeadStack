@@ -297,21 +297,6 @@ func masterKeyFromEnv() []byte {
 	return b
 }
 
-// hashFile 计算磁盘文件的 size 与 sha256（流式）。
-func hashFile(p string) (int64, string, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return 0, "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return 0, "", err
-	}
-	return n, hex.EncodeToString(h.Sum(nil)), nil
-}
-
 // jsonMarshal 是 json.Marshal 的薄封装，统一错误信息。
 func jsonMarshal(v any) ([]byte, error) {
 	b, err := json.Marshal(v)

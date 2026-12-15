@@ -139,7 +139,7 @@ func processCommand(goos, name, user string) (string, error) {
 		if !posixUserNameRe.MatchString(user) {
 			return "", fmt.Errorf("user 参数含非法字符（仅允许字母/数字/下划线/点/短横线）: %q", user)
 		}
-		userFilter = fmt.Sprintf(` && $3==u`)
+		userFilter = ` && $3==u`
 		cmdStart = 4
 	}
 	awkProg := fmt.Sprintf(`'$1!=me && $2!=me%s { line=$%d; for(i=%d;i<=NF;i++) line=line" "$i; if (index(line, ENVIRON["PAT"])>0) n++ } END{print n+0}'`,
