@@ -35,15 +35,6 @@ func (f *fakeRunner) Exec(ctx context.Context, serverID, command string, timeout
 	return "", "", 0, nil
 }
 
-func (f *fakeRunner) lastCommand() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.cmds) == 0 {
-		return ""
-	}
-	return f.cmds[len(f.cmds)-1]
-}
-
 // ---------- 命令生成 ----------
 
 func TestProcessesCommandPerOS(t *testing.T) {

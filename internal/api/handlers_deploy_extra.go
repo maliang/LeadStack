@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/maliang/leadstack/internal/deploy"
+	"github.com/maliang/leadstack/internal/shellq"
 	"github.com/maliang/leadstack/internal/store"
 )
 
@@ -117,10 +118,8 @@ func diagnoseScript(dir, unit string) string {
 	}, "\n")
 }
 
-// shQuoteShell 把值安全地放进 shell（单引号转义）。
-func shQuoteShell(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+// shQuoteShell 把值安全地放进 shell（与 deploy / remote 共用 internal/shellq）。
+func shQuoteShell(s string) string { return shellq.Quote(s) }
 
 // handleDiagnoseServer 处理 POST /api/v1/servers/{serverID}/diagnose：
 // 对「要接管的候选」做一次只读体检，并给出接管建议。

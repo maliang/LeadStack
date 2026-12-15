@@ -11,6 +11,12 @@ import type { ManagedUser, Permission, Role, ScopeMode, Server, ServerGroup } fr
 /** 用户列表每页条数（窄宽卡片化后 8 条仍然一屏可控）。 */
 export const USERS_PAGE_SIZE = 8
 
+/**
+ * 密码最小长度：必须与后端 internal/api/handlers_users.go 的 minPasswordRunes 一致。
+ * 以前前端写 6、后端要 8，用户填 6~7 位时先过后端失败，报错文案还对不上。
+ */
+export const MIN_PASSWORD_LENGTH = 8
+
 /** 权限点域的顺序：与后端 internal/auth/perm.go 的注册顺序一致。 */
 export const PERMISSION_DOMAIN_ORDER = [
   'server',

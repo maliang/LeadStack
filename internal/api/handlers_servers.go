@@ -950,21 +950,6 @@ func validateText(field, value string, maxRunes int, required bool) error {
 	return nil
 }
 
-// validateMode 校验连接模式，限制为小写字母/数字/下划线/短横线。
-func validateMode(mode string) error {
-	if len(mode) > 32 {
-		return errors.New("mode 长度超过 32 个字符")
-	}
-	for _, r := range mode {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '-':
-		default:
-			return fmt.Errorf("mode %q 含非法字符（只允许小写字母、数字、_ 与 -）", mode)
-		}
-	}
-	return nil
-}
-
 // validatePanelCredential 校验服务器要绑定的宝塔面板凭据。
 //
 // 语义：nil 表示不改；空串表示解绑；非空则必须是已存在的 kind=baota 凭据。

@@ -90,17 +90,6 @@ func (a *API) runScheduledBackup(ctx context.Context, settings backupSettings) {
 		"includes_artifacts", info.IncludesArtifacts, "retention", settings.Retention)
 }
 
-// wakeBackupScheduler 通知定时器重排（非阻塞；供测试与内部调用）。
-func (a *API) wakeBackupScheduler() {
-	if a == nil || a.backupWake == nil {
-		return
-	}
-	select {
-	case a.backupWake <- struct{}{}:
-	default:
-	}
-}
-
 // ScheduledBackupOnce 立即按当前设置执行一轮「备份 + 保留」，返回备份信息（测试与运维用）。
 func (a *API) ScheduledBackupOnce(ctx context.Context) (*BackupInfo, error) {
 	if a.backups == nil {

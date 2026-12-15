@@ -63,3 +63,12 @@ coverage.html
 .vscode/
 *.swp
 *~
+
+# 本地工作副本 / 外部工具产物（不属于本仓库，勿入库）
+#   .agent-teams/ .auto-team/ .multica/ .dsh-code-index/  各工具的会话/索引状态
+/.agent-teams/
+/.auto-team/
+/.multica/
+/.dsh-code-index/
+# 根目录遗留的 devssh 单文件二进制（构建产物，用 make 重新生成）
+/leadstack-devssh

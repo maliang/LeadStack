@@ -82,7 +82,7 @@ func parsePageValues(rawLimit, rawCursor string, defaultLimit, maxLimit int) (pa
 	if rawLimit != "" {
 		v, err := strconv.Atoi(rawLimit)
 		if err != nil || v < paginationMinLimit {
-			return pageParams{}, errPage("limit 必须是 1-500 的整数")
+			return pageParams{}, errPage("limit 必须是正整数（大于 500 时按 500 处理）")
 		}
 		limit = v
 	}

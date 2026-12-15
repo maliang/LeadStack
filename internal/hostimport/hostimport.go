@@ -192,7 +192,7 @@ func validateHost(host string) error {
 		return errors.New("主机名不能以 . 开头或结尾")
 	}
 	if strings.Contains(host, "..") {
-		return errors.New("主机名不能包含连续的 .")
+		return errors.New("主机名不能包含连续的 . 字符")
 	}
 	for _, r := range host {
 		if r == ' ' || r == '\t' {

@@ -363,7 +363,7 @@ const system: Record<string, string> = {
   'users.emptyTitle': 'No other users yet',
   'users.enable': 'Enable',
   'users.enabledToast': 'Enabled {name}',
-  'users.errorPassword': 'Password must be at least 6 characters',
+  'users.errorPassword': 'Password must be at least 8 characters',
   'users.errorUsername': 'Username is required',
   'users.loadFailed': 'Failed to load users',
   'users.newPassword': 'New password',

@@ -63,11 +63,6 @@ func artifactSignature(key []byte, artifactID string, exp int64) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// signedArtifactURL 生成带签名的下载地址（供发布计划使用）。
-func (a *API) signedArtifactURL(ctx context.Context, artifactID string) (string, error) {
-	return SignedArtifactURL(ctx, a.st, artifactID)
-}
-
 // SignedArtifactURL 是包级实现（编排器与 API 共用）。
 func SignedArtifactURL(ctx context.Context, st *store.Store, artifactID string) (string, error) {
 	base, _, err := ResolvePublicURL(ctx, st)

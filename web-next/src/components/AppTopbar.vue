@@ -9,6 +9,7 @@ import { useI18n } from '@/i18n'
 import type { AuthStatus } from '@/composables/useAuth'
 import { api, type User } from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
+import { MIN_PASSWORD_LENGTH } from '@/lib/user-admin'
 import { useUpgradeCenter } from '@/composables/useUpgradeCenter'
 
 /**
@@ -161,7 +162,7 @@ async function savePassword(): Promise<void> {
   if (passwordBusy.value) return
   passwordError.value = null
   passwordNotice.value = null
-  if (passwordForm.value.next.length < 6) {
+  if (passwordForm.value.next.length < MIN_PASSWORD_LENGTH) {
     passwordError.value = t('users.errorPassword')
     return
   }

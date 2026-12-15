@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maliang/leadstack/internal/checksum"
 	"github.com/maliang/leadstack/pkg/protocol"
 )
 
@@ -185,7 +186,7 @@ func (u *upgrader) perform(ctx context.Context, currentVersion string, spec prot
 		u.mu.Unlock()
 	}()
 
-	sha, err := normalizeSHA256(spec.SHA256)
+	sha, err := checksum.NormalizeSHA256(spec.SHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -533,21 +534,6 @@ func replaceExecutable(exePath, tmpPath string) (string, error) {
 		return "", fmt.Errorf("替换可执行文件失败，已回滚到旧版本: %w", err)
 	}
 	return oldPath, nil
-}
-
-// normalizeSHA256 校验并归一化 sha256：必须为 64 位 hex，返回小写形式。
-func normalizeSHA256(s string) (string, error) {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if s == "" {
-		return "", errors.New("缺少 sha256 校验值，拒绝升级")
-	}
-	if len(s) != 64 {
-		return "", fmt.Errorf("sha256 长度非法（%d，期望 64）", len(s))
-	}
-	if _, err := hex.DecodeString(s); err != nil {
-		return "", fmt.Errorf("sha256 不是合法 hex: %w", err)
-	}
-	return s, nil
 }
 
 // validateUpgradeURL 只允许 http/https 下载地址。

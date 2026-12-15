@@ -20,8 +20,6 @@ import (
 
 // 发布编排参数。
 const (
-	// deployRunTimeoutS 是单步命令的默认超时（模板可覆盖，见 deploy.Step.TimeoutS）。
-	deployDefaultStepTimeoutS = 300
 	// deployCancelGrace 是取消后等待执行协程收尾的时间。
 	deployCancelGrace = 5 * time.Second
 )

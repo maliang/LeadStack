@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/maliang/leadstack/internal/sshx"
+	"github.com/maliang/leadstack/internal/textlist"
 	"github.com/maliang/leadstack/pkg/protocol"
 )
 
@@ -268,7 +269,7 @@ func parseInfo(out string) Info {
 		case "docker_version":
 			info.DockerVersion = value
 		case "ip_addrs":
-			ips = append(ips, splitList(value)...)
+			ips = append(ips, textlist.SplitFields(value)...)
 		}
 	}
 
@@ -284,21 +285,6 @@ func parseInfo(out string) Info {
 		}
 	}
 	return info
-}
-
-// splitList 拆分逗号/空白分隔的列表，去空。
-func splitList(s string) []string {
-	fields := strings.FieldsFunc(s, func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n'
-	})
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		f = strings.TrimSpace(f)
-		if f != "" {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 // ToProtocol 把 Info 转成 pkg/protocol.HostInfo（agent 上报 / REST 落库共用口径）。

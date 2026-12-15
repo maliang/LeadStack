@@ -18,16 +18,6 @@ type loginPolicy struct {
 	IPWindow time.Duration
 }
 
-// defaultLoginPolicy 是未配置时的默认值。
-func defaultLoginPolicy() loginPolicy {
-	return loginPolicy{
-		MaxAttempts:  5,
-		LockDuration: 15 * time.Minute,
-		IPLimit:      20,
-		IPWindow:     time.Minute,
-	}
-}
-
 // failState 是进程内失败计数（仅用于**未知用户名**，已存在用户以数据库为准）。
 type failState struct {
 	count int

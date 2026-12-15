@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -210,5 +211,65 @@ func newTestWSPair(t *testing.T) *websocket.Conn {
 	case <-time.After(3 * time.Second):
 		t.Fatal("等待 WebSocket 升级超时")
 		return nil
+	}
+}
+
+// failWriteTermSession 的 Write 永远失败：用来覆盖「浏览器发来的输入写不进会话」这条路径。
+type failWriteTermSession struct {
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *failWriteTermSession) Read([]byte) (int, error) {
+	<-s.closed
+	return 0, errors.New("终端会话已关闭")
+}
+
+func (s *failWriteTermSession) Write([]byte) (int, error) { return 0, errors.New("会话已断开") }
+
+func (s *failWriteTermSession) Resize(int, int) error { return nil }
+
+func (s *failWriteTermSession) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+type failWriteOpener struct{ session *failWriteTermSession }
+
+func (o *failWriteOpener) Open(context.Context, string) (term.Session, error) { return o.session, nil }
+
+// TestTerminalInputWriteFailureEndsSession 覆盖 P2：写会话失败时必须退出整个读循环。
+//
+// 旧实现在 switch 的 case 里直接 `break`，只跳出了 switch，读循环继续等浏览器消息：
+// 浏览器看起来还连着，后续输入全部被丢掉且没有任何提示——这里断言服务端主动断开。
+func TestTerminalInputWriteFailureEndsSession(t *testing.T) {
+	env := newTestEnv(t)
+	env.cfg.TerminalEnabled = true
+	env.api.termOpener = &failWriteOpener{session: &failWriteTermSession{closed: make(chan struct{})}}
+
+	srv := &store.Server{
+		ID: uuid.NewString(), Name: "term-write-fail", Host: "10.9.9.9",
+		Port: 22, Mode: "ssh", Status: "offline", CreatedAt: store.NowMS(),
+	}
+	if err := env.st.CreateServer(context.Background(), srv); err != nil {
+		t.Fatalf("创建测试服务器失败: %v", err)
+	}
+
+	conn := dialTerminal(t, env, srv.ID)
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"input","data":"ls"}`)); err != nil {
+		t.Fatalf("发送输入帧失败: %v", err)
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("设置读超时失败: %v", err)
+	}
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				t.Fatal("写会话失败后服务端没有断开 WebSocket（读循环仍在等浏览器消息）")
+			}
+			return
+		}
 	}
 }

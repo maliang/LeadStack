@@ -71,7 +71,7 @@ func writeCraftedArchive(t *testing.T, path, passphrase string, manifest *Manife
 			Typeflag: e.Typeflag,
 			Linkname: e.Linkname,
 		}
-		if e.Typeflag == tar.TypeReg || e.Typeflag == tar.TypeRegA || e.Typeflag == 0 {
+		if e.Typeflag == tar.TypeReg || e.Typeflag == 0 {
 			hdr.Typeflag = tar.TypeReg
 			hdr.Size = int64(len(e.Data))
 		}

@@ -221,7 +221,6 @@ func (f *fakeAlertEngine) snapshot() ([]alerting.Event, []alerting.MetricSample,
 // fakeNotifier 是 Notifier 的测试替身：可按渠道名/ID 指定失败，并记录发送过的消息。
 type fakeNotifier struct {
 	mu          sync.Mutex
-	enabled     bool
 	autoChannel bool
 	failOn      map[string]string // channelID 或 name -> 错误文案
 	sent        []string          // "channelID|title|recovered"

@@ -2191,6 +2191,32 @@ export function normalizeCheckResults(input: unknown): CheckResult[] {
 }
 
 /**
+ * 归一化一条数据库备份配置。
+ *
+ * 列表与保存（POST）返回的是同一个后端实体，字段归一化只写一遍——
+ * 之前两处各抄一份 15 行映射，改字段时容易只改一边。
+ */
+function normalizeDatabaseBackupConfig(input: unknown): DatabaseBackupConfig {
+  const entry = toRecord(input) ?? {}
+  return {
+    id: toText(entry.id) ?? '',
+    server_id: toText(entry.server_id) ?? '',
+    databases: toStringArray(entry.databases),
+    host: toText(entry.host) ?? '',
+    port: toNumber(entry.port) ?? 3306,
+    username: toText(entry.username) ?? '',
+    interval_hours: toNumber(entry.interval_hours) ?? 24,
+    retention: toNumber(entry.retention) ?? 7,
+    enabled: toBool(entry.enabled, true),
+    last_run_at: toNumber(entry.last_run_at),
+    next_run_at: toNumber(entry.next_run_at) ?? 0,
+    last_error: toText(entry.last_error),
+    created_at: toNumber(entry.created_at) ?? 0,
+    updated_at: toNumber(entry.updated_at) ?? 0,
+  }
+}
+
+/**
  * 归一化一条备份执行历史。
  *
  * `duration_ms` 缺失但起止时间齐全时本地补算：这一步只影响展示文案，
@@ -3568,25 +3594,7 @@ export const api = {
   databaseBackupConfigs(serverId: string): Promise<DatabaseBackupConfig[]> {
     return request<unknown>(`/servers/${encodeURIComponent(serverId)}/database-backups`).then((raw) => {
       const list = Array.isArray(raw) ? raw : extractList(raw, ['configs', 'items'])
-      return list.map((item) => {
-        const entry = toRecord(item) ?? {}
-        return {
-          id: toText(entry.id) ?? '',
-          server_id: toText(entry.server_id) ?? '',
-          databases: toStringArray(entry.databases),
-          host: toText(entry.host) ?? '',
-          port: toNumber(entry.port) ?? 3306,
-          username: toText(entry.username) ?? '',
-          interval_hours: toNumber(entry.interval_hours) ?? 24,
-          retention: toNumber(entry.retention) ?? 7,
-          enabled: toBool(entry.enabled, true),
-          last_run_at: toNumber(entry.last_run_at),
-          next_run_at: toNumber(entry.next_run_at) ?? 0,
-          last_error: toText(entry.last_error),
-          created_at: toNumber(entry.created_at) ?? 0,
-          updated_at: toNumber(entry.updated_at) ?? 0,
-        }
-      })
+      return list.map(normalizeDatabaseBackupConfig)
     })
   },
 
@@ -3597,25 +3605,7 @@ export const api = {
     return request<unknown>(`/servers/${encodeURIComponent(serverId)}/database-backups`, {
       method: 'POST',
       body: payload,
-    }).then((raw) => {
-      const entry = toRecord(raw) ?? {}
-      return {
-        id: toText(entry.id) ?? '',
-        server_id: toText(entry.server_id) ?? '',
-        databases: toStringArray(entry.databases),
-        host: toText(entry.host) ?? '',
-        port: toNumber(entry.port) ?? 3306,
-        username: toText(entry.username) ?? '',
-        interval_hours: toNumber(entry.interval_hours) ?? 24,
-        retention: toNumber(entry.retention) ?? 7,
-        enabled: toBool(entry.enabled, true),
-        last_run_at: toNumber(entry.last_run_at),
-        next_run_at: toNumber(entry.next_run_at) ?? 0,
-        last_error: toText(entry.last_error),
-        created_at: toNumber(entry.created_at) ?? 0,
-        updated_at: toNumber(entry.updated_at) ?? 0,
-      }
-    })
+    }).then(normalizeDatabaseBackupConfig)
   },
 
   deleteDatabaseBackupConfig(serverId: string, configId: string): Promise<unknown> {

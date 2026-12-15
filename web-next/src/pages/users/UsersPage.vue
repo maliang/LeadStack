@@ -10,6 +10,7 @@ import { api, type ManagedUser, type Role } from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
 import { formatDateTime } from '@/lib/format'
 import {
+  MIN_PASSWORD_LENGTH,
   USERS_PAGE_SIZE,
   clampPage,
   filterUsers,
@@ -175,7 +176,7 @@ async function submitCreate(): Promise<void> {
     createError.value = t('users.errorUsername')
     return
   }
-  if (createForm.value.password.length < 6) {
+  if (createForm.value.password.length < MIN_PASSWORD_LENGTH) {
     createError.value = t('users.errorPassword')
     return
   }
@@ -283,7 +284,7 @@ function closeReset(): void {
 async function submitReset(): Promise<void> {
   const target = resetTarget.value
   if (!target) return
-  if (resetValue.value.length < 6) {
+  if (resetValue.value.length < MIN_PASSWORD_LENGTH) {
     resetError.value = t('users.errorPassword')
     return
   }
