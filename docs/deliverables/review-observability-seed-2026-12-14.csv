@@ -1,0 +1,35 @@
+kind,ts_utc,issue,rule_version,type,conclusion,hit_item,human_action,latency_min,run_id,run_status,note
+judgement,2026-12-09T08:32:00Z,IDE-23,v1,A,退回,判据1 CI失败,否,2.6,01a259df,completed,
+judgement,2026-12-09T08:35:00Z,IDE-22,v1,A,通过,-,否,3.3,01a259de,completed,自动合并 PR#7
+judgement,2026-12-09T09:02:00Z,IDE-21,v1,B,转人工,规则缺口:B类验证单被按A类判,是,13.6,01a259fc,completed,v2 起由B类判据消除
+judgement,2026-12-10T00:42:00Z,IDE-21,v1,B,通过(待验收),B类:验收权交人,是,3.0,01a25d64,completed,通过但留 in_review 待人工验收
+judgement,2026-12-10T06:26:00Z,IDE-26,v1,B,通过,-,否,2.0,01a25e94,completed,
+judgement,2026-12-10T06:33:00Z,IDE-27,v1,A,转人工,规模(旧第7条 >400),是,6.3,01a25ea0,completed,"PR#9, 后由人工合并"
+judgement,2026-12-10T09:34:00Z,IDE-28,v1,A,转人工,规模(旧第7条 >400),是,8.8,01a25f45,completed,"PR#10, 后由人工裁定例外放行"
+judgement,2026-12-10T10:02:00Z,IDE-46,v1,B,通过,-,否,1.5,01a25f66,completed,
+judgement,2026-12-11T00:49:00Z,IDE-28,v2,A,通过,规模:人工裁量例外放行,否,0.6,01a26292,completed,对 09:34 转人工的再次判定
+judgement,2026-12-11T01:10:00Z,IDE-29,v2,A,通过,-,否,10.6,01a2629c,completed,自动合并 PR#13
+judgement,2026-12-11T01:56:00Z,IDE-30,v2,A,转人工,硬例外②+③,是,2.0,01a262b8,completed,"PR#14, 后由人工合并"
+judgement,2026-12-11T02:00:00Z,IDE-31,v2,A,通过,-,否,2.9,01a262c1,completed,自动合并 PR#15
+judgement,2026-12-11T02:06:00Z,IDE-33,v2,A,退回,判据6 规模1403>400,否,5.6,01a262cf,completed,PR#16 后由人工合并
+judgement,2026-12-11T05:55:00Z,IDE-32,v2,A,通过,-,否,9.3,01a263a2,completed,自动合并 PR#17
+judgement,2026-12-11T06:26:00Z,IDE-34,v2,A,退回,判据6 规模461>400,否,10.2,01a263be,completed,PR#18 后由人工合并
+judgement,2026-12-11T08:40:00Z,IDE-42,v3,B,通过,-,否,3.4,01a2643f,completed,
+judgement,2026-12-11T08:58:00Z,IDE-44,v3,B,通过,-,否,1.5,01a26449,completed,
+judgement,2026-12-11T09:08:00Z,IDE-35,v3,A,通过,-,否,9.3,01a26451,completed,自动合并 PR#19
+judgement,2026-12-11T09:52:00Z,IDE-52,v3,A,通过,-,否,1.6,01a26483,completed,自动合并 PR#22
+judgement,2026-12-11T09:57:00Z,IDE-36,v3,A,退回,判据6 规模938>700,否,2.9,01a26485,completed,PR#21 仍 OPEN
+judgement,2026-12-11T10:01:00Z,IDE-37,v3,A,退回,判据6 规模923>700(+判据1 CI/判据4 rebase),否,3.4,01a26485,completed,PR#20 仍 OPEN
+judgement,2026-12-14T00:49:00Z,IDE-53,v3,A,通过,-,否,2.4,01a27204,completed,自动合并 PR#23
+judgement,2026-12-14T01:12:00Z,IDE-55,v3,A,退回,判据6 规模831>700,否,2.9,01a2720f,completed,"退回未交回实现方, 空转约2h"
+judgement,2026-12-14T01:19:00Z,IDE-54,v3,A,通过,-,否,7.6,01a27218,completed,自动合并 PR#25
+judgement,2026-12-14T03:15:00Z,IDE-27,v3.1,A,通过,第0步对账 MERGED(人工合并),否,2.3,01a2728a,completed,判定由 IDE-45 的 run 产出
+excluded,2026-12-11T06:00:00Z,IDE-33,v2,A,-,非判定输出(交接说明),-,1.6,01a263ae,completed,"只改状态, 无四段判定"
+excluded,2026-12-11T09:23:00Z,IDE-45,-,-,-,运行失败(429),-,,01a2646a,failed,"无判定能力, 不计入分母"
+excluded,2026-12-11T09:23:00Z,IDE-36,-,-,-,运行失败(429),-,,01a2646a,failed,同上
+excluded,2026-12-11T09:23:00Z,IDE-37,-,-,-,运行失败(429),-,,01a2646a,failed,同上
+excluded,2026-12-11T15:12:00Z,IDE-37,v3,A,退回(维持原判),重复判定(无新证据),-,156.0,01a26508,completed,"唤醒重复判定, 不计入分母"
+excluded,2026-12-11T15:43:00Z,IDE-36,-,-,-,运行失败(429),-,,01a265c6,failed,另两次失败 run(12:15/12:35)未产出评论
+excluded,2026-12-11T15:52:00Z,IDE-36,v3,A,收口(终态),不判定,-,1.1,01a265cc,completed,"终态收口, 不计入分母"
+excluded,2026-12-11T15:53:00Z,IDE-37,v3,A,收口(终态),不判定,-,0.9,01a265cd,completed,"终态收口, 不计入分母"
+excluded,2026-12-14T03:15:00Z,IDE-45,v3.1,A,结果汇报,与 IDE-27 判定重复,-,2.3,01a2728a,completed,同一 run 的第二条评论
