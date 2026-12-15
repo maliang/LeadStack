@@ -72,3 +72,5 @@ coverage.html
 /.dsh-code-index/
 # 根目录遗留的 devssh 单文件二进制（构建产物，用 make 重新生成）
 /leadstack-devssh
+# 外部工具自动生成的需求描述文本（无仓库引用，不属于本仓库文档）
+/description.md

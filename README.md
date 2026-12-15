@@ -1036,6 +1036,7 @@ deploy_rollout 35、baota 28、backup 45、ops 67、authz 100、install_control 
 - [架构与接口契约](docs/ARCHITECTURE.md) —— 改代码前必读
 - [产品与技术计划](docs/PLAN.md) · [版本升级 runbook](docs/UPGRADE.md)（含[本期发布说明](docs/UPGRADE.md#11-发布说明本期行为变更)） · [升级链路验证](docs/UPGRADE-VERIFY.md) · [发布验证记录](docs/DEPLOY-VERIFY.md)
 - 交付报告：[骨架](docs/reports/bootstrap.md) · [服务器纳管](docs/reports/server-management.md) · [监控与检测](docs/reports/monitoring.md) · [告警](docs/reports/alerting.md) · [批量部署](docs/reports/deployment.md) · [备份恢复](docs/reports/backup.md) · [运维与协作](docs/reports/ops-and-collaboration.md) · [权限体系](docs/reports/roles-and-authz.md) · [部署方式评估](docs/reports/deploy-flexibility.md)
+- 过程归档：[IDE-11 归因复现](docs/reports/ide-11-attribution-repro.md) · [IDE-17 回归复现](docs/reports/ide-17-regression-repro.md) · [IDE-18 文档快照](docs/reports/ide-18-ops-manual-snapshot.md) · [IDE-26 设计稿](docs/reports/ide-26-design.md) · [脚本与实测证据索引](docs/deliverables/README.md)（非产品代码，不参与构建）
 
 **状态**：功能已完整交付，13 套验收脚本共 601 项断言（`make test-e2e`；另 29 项自升级断言由
 `make verify-upgrade` 单独跑，不计入）。已知环境限制：macOS 公证 / Windows 代码签名需证书；

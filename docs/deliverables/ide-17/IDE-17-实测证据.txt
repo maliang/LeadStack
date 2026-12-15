@@ -1,0 +1,93 @@
+
+==== 环境：devssh + 真实控制端（集成版 4793c0f） ====
+PASS | devssh 就绪 (port=65514)
+PASS | 控制端就绪
+PASS | admin 登录
+EV   | 服务器: web-01=118f8ac3-972c-4921-84f0-84daa9b33649 web-02=919a7230-54a1-4224-b986-ff81bc17167c db-01=7f5b059c-6435-43a0-9354-abc98de93cee (同一 devssh，仅逻辑区分)
+PASS | 3 台服务器创建
+PASS | 模板与制品创建
+EV   | 应用: web=ca958e94-30db-49d1-979f-974ac1b782b1 legacy=94aaa418-9290-4965-88e5-ca72af5f333c gpu=44437675-38de-44b8-acb2-c0cf19780621
+
+==== 场景1 主链路：绑定 web → 目标过滤 → 提交 → 真执行 running→success → 列表首屏可见 ====
+PASS | AC1 应用绑定 server_tags=[web] (期望=web 实际=web)
+PASS | 存量应用 server_tags=[]（非 null/缺失） (期望=[] 实际=[])
+PASS | 存量应用返回体含 server_tags 字段 (期望=true 实际=true)
+PASS | AC1 GET /servers?tag=web 命中 2 台 (期望=2 实际=2)
+PASS | AC1 tag=web 结果只含 web-01/web-02（排序后比较） (期望=web-01,web-02 实际=web-01,web-02)
+PASS | AC1 提交命中目标 → 201 且落库 (id=33b19f02-e98e-4f29-9b58-706e5e229604)
+EV   | AC1 提交后即时状态=running（编排器异步推进）
+PASS | AC1 真实执行推进到 success（devssh 真跑） (期望=success 实际=success)
+PASS | AC1 两台 run 都 success (期望=2 实际=2)
+EV   | AC1 日志 seq 范围=1..16 行数=16 唯一=16
+PASS | AC1 日志 seq 无重复行
+PASS | AC1 日志增量多行可读（无空日志）
+PASS | AC5 日志 seq 连续 1..16（无漏行，行数=16）
+PASS | AC1 after_seq=最大seq 后不再重复返回旧行 (期望=0 实际=0)
+PASS | AC1 列表第一行即本次发布 (期望=33b19f02-e98e-4f29-9b58-706e5e229604 实际=33b19f02-e98e-4f29-9b58-706e5e229604)
+PASS | AC1 列表应用名正确 (期望=电商-web 实际=电商-web)
+PASS | AC1 列表 app_slug 正确 (期望=ide17-web 实际=ide17-web)
+
+==== 场景2 范围受限账号：列表/目标候选项按范围收敛 + 区分无权限/无发布 ====
+EV   | 受限账号就绪: G1(web-01) G2(db-01) G0(空)
+PASS | AC2 G1 账号目标候选项收敛为 1 台 (期望=1 实际=1)
+PASS | AC2 G1 账号候选仅 web-01 (期望=web-01 实际=web-01)
+PASS | AC2 G1 账号列表可见该发布（与范围有交集） (期望=1 实际=1)
+PASS | AC2 G1 账号列表应用名正确 (期望=电商-web 实际=电商-web)
+PASS | AC2 空范围账号 empty_reason=scope_empty (期望=scope_empty 实际=scope_empty)
+PASS | AC2 空范围账号 data=[] (期望=0 实际=0)
+PASS | AC2 有范围但无发布 empty_reason=scope_no_match (期望=scope_no_match 实际=scope_no_match)
+EV   | AC2 两种空态可区分: scope_empty / scope_no_match
+PASS | AC2 分页模式空范围带 empty_reason (期望=scope_empty 实际=scope_empty)
+PASS | AC2 全局 admin 列表非空且无 empty_reason (期望=none 实际=none)
+
+==== 场景3 未绑定标签存量应用：全量可选，发布行为零回归 ====
+PASS | AC3 未绑定应用提交 db-01（越标签但合法）→ 201
+PASS | AC3 未绑定应用发布真实推进到 success (期望=success 实际=success)
+
+==== 场景4 标签无命中：前端禁用（smoke 覆盖）+ 绕过前端 API 越界 400 ====
+PASS | AC4 绑定 web 的应用提交 db-01 → 400 (期望=400 实际=400)
+PASS | AC4 400 报文点名不匹配服务器 (期望=1 实际=1)
+PASS | AC4 400 写明应用标签 web (期望=1 实际=1)
+EV   | AC4 越界报文: "目标服务器不在应用绑定标签 [web] 范围内，以下服务器未持有任一标签: db-01(7f5b059c-6435-43a0-9354-abc98de93cee)"
+PASS | AC4 越界目标未落库（列表不含 9.9.9/9.9.8） (期望=0 实际=0)
+PASS | AC4 无命中标签应用提交任意目标 → 400 (期望=400 实际=400)
+EV   | AC4 无命中态: "目标服务器不在应用绑定标签 [gpu] 范围内，以下服务器未持有任一标签: web-01(118f8ac3-972c-4921-84f0-84daa9b33649)"
+
+==== 场景5 实时刷新边界：终态停（接口侧）+ after_seq 增量（前端 67 项 smoke 覆盖 UI） ====
+PASS | AC5 终态后状态不再变化（可安全停表） (期望=stable 实际=stable)
+EV   | AC5 两次读取状态=success/success（终态集合 success|failed|canceled）
+PASS | AC5 终态后日志不再增长（无重复追加） (期望=16/16 实际=16/16)
+PASS | AC5 after_seq=2 返回行 seq 全部 > 2（增量不回放） (期望=0 实际=0)
+
+==== 场景6 孤儿数据：应用已删除的历史发布仍可读 ====
+PASS | AC6 孤儿发布详情 200 (期望=200 实际=200)
+PASS | AC6 孤儿发布 app_name 为空串 (期望= 实际=)
+PASS | AC6 孤儿详情含 app_name 字段（非缺失） (期望=true 实际=true)
+PASS | AC6 孤儿发布仍在列表可读 (期望=1 实际=1)
+PASS | AC6 列表孤儿 app_name 为空串且字段存在 (期望=true 实际=true)
+EV   | AC6 孤儿列表行 app_name=
+
+==== 汇总 ====
+
+RESULT: PASS=44 FAIL=0
+EV   | 真实后端已创建 running 发布 id=cc79a2f5-d626-4fd2-9377-84145b6b6292 version=live-9.7.0
+PASS | 真实浏览器登录真实控制端成功
+EV   | 首屏状态徽标="发布中" 版本=live-9.7.0
+EV   | 观察结束状态徽标="成功" 期间出现过运行态=true
+PASS | 不点刷新，发布列表状态自动推进到「成功」（真后端真编排器）
+EV   | 终态静置 7s：/releases 请求数 5 → 5
+PASS | 终态后轮询停止（7s 内新增请求=0）
+PASS | 浏览器无未捕获异常
+
+RESULT: PASS=4 FAIL=0
+==== 口径核对 ====
+PASS | 受限账号 GET /servers 只返回组内 1 台（范围收敛）
+PASS | 返回的正是授权范围内那台（scope-a）
+EV   | GET /servers 在受限账号下即授权范围口径（分页前过滤），共 M 台与可提交范围一致
+==== 既有边界 ====
+EV   | deploy.read+deploy.write 但无 server.read 的账号：GET /servers -> HTTP 403
+PASS | 弹窗所需 /servers 对该角色 403（前端按 T7 加载失败态+重试处理）
+EV   | 发布员绕过前端提交范围外目标 scope-b -> HTTP 403
+PASS | 范围外目标即便绕过前端也被拒（403）
+
+RESULT: PASS=4 FAIL=0
